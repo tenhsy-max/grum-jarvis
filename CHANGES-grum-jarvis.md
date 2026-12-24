@@ -82,3 +82,61 @@ license and copyright notices remain in `LICENSE` and `NOTICE`.
   `tests/core/test_recommend_model.py`, `tests/test_launcher.py`,
   `tests/cli/test_serve_cloud_env.py`, `tests/cli/test_init_guidance.py`,
   `tests/test_vision_mode.py`, `tests/test_grum_jarvis_gates.py`.
+
+---
+
+# CHANGES — Grum Jarvis (구름 자비스) Android APK + 구름(clover) 연결 + PersonaPlex 원리 3종
+
+Fork of `codeWithNitish01/OpenUltron` @ `ccca2bf` (Apache-2.0), modified 2026-12-25.
+License and copyright notices stay in `LICENSE` and `NOTICE`.
+
+## App identity (coexists with the original Ultron app)
+- `android/src-tauri/gen/android/app/build.gradle.kts` — `applicationId = "com.seacat.grumjarvis"`
+  (namespace stays `com.ultron.phone`: MainActivity & plugins live there).
+- `android/src-tauri/tauri.conf.json` — `identifier: com.seacat.grumjarvis`, `productName: Grum Jarvis`,
+  window title `구름 자비스`.
+- `android/src-tauri/gen/android/app/src/main/res/values/strings.xml` — app name / activity title
+  `구름 자비스`, pilot name & description in Korean.
+
+## Korean UI & voice defaults
+- `frontend/index.html` — `lang="ko"`, title/description, old-WebView notice in Korean.
+- `frontend/vite.config.ts` — PWA manifest `name`/`short_name` 구름 자비스, `lang: 'ko'`.
+- `frontend/src/lib/persona.ts` (new) — Korean Grum Jarvis identity system prompt + role presets
+  (`구름 자비스 비서` / `친한 친구` / `코칭 파트너`) + tones (차분/따뜻/활기) + TTS rate/pitch defaults.
+- `frontend/src/pages/UltronPage.tsx` — language option `한국어 (대한민국)` (ko-KR, default), Korean
+  settings drawer (역할·말투·목소리, 끼어들기, 풀듀플렉스 …), Korean main-screen status/labels,
+  Korean wake words, TTS pitch, settings defaults `persona: 'jarvis'`, `tone: 'calm'`, `pitch: 1.0`.
+- `frontend/src/components/PhoneHud.tsx`, `PhoneLink.tsx`, `PhoneSetup.tsx`, `PhoneVision.tsx` —
+  Korean main screen, settings (link/clover) and onboarding.
+
+## 구름(clover) connection
+- `frontend/src/lib/brain.ts` — 구름(clover) preset: base `https://si-character-server.seacat.workers.dev/v1`,
+  model `grum`, OpenAI-compatible SSE `/chat/completions` with `Authorization: Bearer <key>`.
+  Free (no paid switch). **No API key/token is hardcoded** — the user types it in Settings.
+- `frontend/src/components/PhoneLink.tsx` — 「구름(clover)·다른 AI 연결 (고급)」 section with the
+  preset button, key/model/address fields and a connection test (`tryClover`).
+- `frontend/src/lib/brain.test.ts` — clover route/SSE/tryClover tests; the two upstream paid-key
+  tests now match the fork's `VITE_ALLOW_PAID=1` rule.
+
+## PersonaPlex principles (rules only — no model download, no GPU, no paid/English-only API)
+- `frontend/src/lib/voiceFlow.ts` (new) — full-duplex ear rule (`earsActive`), barge-in decision table
+  (`decideHeard`, `shouldBargeOnPartial`), Korean+English `STOP_WORDS` (the old `\b` regex never matched
+  Hangul), wake words (`구름아`/`자비스`/Ultron) + `stripWake`.
+- `frontend/src/lib/echo.ts` — Hangul-aware `isPastEcho` / `isBargeIn` so its own Korean voice is not a barge-in.
+- `frontend/src/lib/phone.ts` — `listenOnce(lang, onPartial?)` (Channel for partial words),
+  `hushNative()` (stop TTS only), `speakNative(text, lang, {rate, pitch})`.
+- `android/.../VoicePlugin.kt` — `onPartial` Channel + `EXTRA_PARTIAL_RESULTS`, `hush` command
+  (TTS only), `rate`/`pitch` on `speak`. `android/src-tauri/build.rs` — `hush` command registered.
+- `frontend/src/pages/UltronPage.tsx` — phone ear loop stays on while thinking/speaking (full duplex),
+  partial barge-in stops TTS at once and takes the interrupted sentence as the new question,
+  `interrupt()` uses `hushNative()` on the phone, persona/tone/pitch settings wired to prompt & TTS.
+
+## Android APK build (free GitHub Actions)
+- `.github/workflows/android-apk.yml` (new) — manual or push-to-main build on ubuntu-latest:
+  Node 22 + npm 11, JDK 17, Rust + Android targets, Android SDK platform 37/build-tools 37/NDK 27,
+  `tsc -b`, `vitest run`, `npm run build:tauri`, `tauri android build --apk --debug --target aarch64`,
+  uploads `grum-jarvis-apk` artifact.
+
+## Tests
+- New: `frontend/src/lib/persona.test.ts`, `frontend/src/lib/voiceFlow.test.ts`.
+- Updated: `frontend/src/lib/brain.test.ts`, `frontend/src/lib/echo.test.ts`, `frontend/src/components/PhoneLink.test.tsx`.

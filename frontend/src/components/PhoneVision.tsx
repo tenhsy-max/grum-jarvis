@@ -10,12 +10,12 @@ import { visionFrame } from './VisionMode';
  */
 type Side = 'back' | 'front';
 const ASKS: [string, string][] = [
-  ['What is this?', 'What is this?'],
-  ['Translate', 'Translate the text you see into my language, and say which language it was.'],
-  ['Calories', 'Estimate the calories in this food, item by item, with a total.'],
-  ['Fix my plant', 'Look at this plant. Which pest, disease or problem do you see, and how do I fix it?'],
+  ['이게 뭐야?', 'What is this?'],
+  ['번역', 'Translate the text you see into Korean, and say which language it was.'],
+  ['칼로리', 'Estimate the calories in this food, item by item, with a total. Answer in Korean.'],
+  ['식물 살리기', 'Look at this plant. Which pest, disease or problem do you see, and how do I fix it? Answer in Korean.'],
 ];
-const BOTH_FAILED = 'This phone can’t run both cameras at once, so I’m using the back one.';
+const BOTH_FAILED = '이 휴대폰에서는 두 카메라를 동시에 켤 수 없어서 뒤쪽 카메라를 써요.';
 
 const halt = (s: MediaStream) => s.getTracks().forEach((t) => t.stop());
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -66,7 +66,7 @@ function snapshot(shots: [Side, HTMLVideoElement][]): string | null {
       g.fillStyle = '#000';
       g.fillRect(x, 0, 200, 40);
       g.fillStyle = '#fff';
-      g.fillText(side === 'back' ? 'Back camera' : 'Front camera', x + 10, 29);
+      g.fillText(side === 'back' ? '뒤쪽 카메라' : '앞쪽 카메라', x + 10, 29);
     }
     x += w[i];
   });
@@ -123,10 +123,10 @@ export function PhoneVision({ cam, onCam, onExit, onAsk }: { cam: Cam; onCam: (c
         const name = (e as Error).name;
         setNote(
           name === 'NotAllowedError'
-            ? 'Ultron needs the camera. Allow it in Android Settings, Apps, Ultron, Permissions.'
+            ? '카메라 권한이 필요해요. Android 설정 → 앱 → 구름 자비스 → 권한에서 허용하세요.'
             : name === 'OverconstrainedError' || name === 'NotFoundError'
-              ? `This phone has no ${cam === 'front' ? 'front' : 'back'} camera.`
-              : 'The camera didn’t start. Close other camera apps and try again.',
+              ? `이 휴대폰에 ${cam === 'front' ? '앞쪽' : '뒤쪽'} 카메라가 없어요.`
+              : '카메라를 시작하지 못했어요. 다른 카메라 앱을 닫고 다시 해 보세요.',
         );
       }
     })();
@@ -160,7 +160,7 @@ export function PhoneVision({ cam, onCam, onExit, onAsk }: { cam: Cam; onCam: (c
   const cls = (s: Side) => `pv-cam pv-${s} ${cam === 'both' ? (big === s ? '' : 'pv-small') : cam === s ? '' : 'pv-off'}`;
 
   return (
-    <div className="pv" role="region" aria-label="Camera">
+    <div className="pv" role="region" aria-label="카메라">
       <style>{CAM_CSS}</style>
       {(['back', 'front'] as const).map((s) => (
         <video
@@ -168,17 +168,17 @@ export function PhoneVision({ cam, onCam, onExit, onAsk }: { cam: Cam; onCam: (c
           ref={s === 'back' ? back : front}
           className={cls(s)}
           onClick={() => cam === 'both' && big !== s && setBig(s)}
-          aria-label={`${s} camera`}
+          aria-label={`${s === 'back' ? '뒤쪽' : '앞쪽'} 카메라`}
           muted
           playsInline
         />
       ))}
       <div className="pv-frame" aria-hidden><i /><i /><i /><i /></div>
       <header className="pv-top">
-        <button className="ph-ico" onClick={onExit} aria-label="Close the camera"><X size={24} /></button>
-        <div className="ph-tabs" role="group" aria-label="Which camera">
+        <button className="ph-ico" onClick={onExit} aria-label="카메라 닫기"><X size={24} /></button>
+        <div className="ph-tabs" role="group" aria-label="어느 카메라">
           {(['back', 'front', 'both'] as const).map((c) => (
-            <button key={c} aria-pressed={cam === c} onClick={() => pick(c)}>{{ back: 'Back', front: 'Front', both: 'Both' }[c]}</button>
+            <button key={c} aria-pressed={cam === c} onClick={() => pick(c)}>{{ back: '뒤쪽', front: '앞쪽', both: '둘 다' }[c]}</button>
           ))}
         </div>
       </header>

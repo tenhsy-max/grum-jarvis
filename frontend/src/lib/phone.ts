@@ -10,7 +10,7 @@
  * On the PC (browser HUD or desktop app) none of this applies: hub() is '' and
  * every call stays same-origin, exactly as before.
  */
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { authHeaders, isTauri } from './api';
 import { copyPcKeys, type Paid, type Provider } from './brain';
 import { parseTailnetAddress } from './qr';
@@ -164,16 +164,33 @@ export async function fetchHistory(limit = 30): Promise<HistoryEntry[]> {
 // Android's WebView has no Web Speech API, so the app's VoicePlugin (Kotlin)
 // uses the phone's own recognizer and text-to-speech.
 
-/** Listen for one sentence. Resolves '' on silence or no match. */
-export async function listenOnce(lang: string): Promise<string> {
-  const r = await invoke<{ text?: string }>('plugin:ultronvoice|listen', { lang });
+/** Listen for one sentence. Resolves '' on silence or no match.
+ * With `onPartial` (full-duplex mode) Android sends the words while the user is still
+ * talking, so a barge-in can stop the voice before the sentence has finished. */
+export async function listenOnce(lang: string, onPartial?: (text: string) => void): Promise<string> {
+  if (!onPartial) {
+    const r = await invoke<{ text?: string }>('plugin:ultronvoice|listen', { lang });
+    return r?.text ?? '';
+  }
+  const channel = new Channel<{ text?: string }>();
+  channel.onmessage = (m) => {
+    if (m?.text) onPartial(m.text);
+  };
+  const r = await invoke<{ text?: string }>('plugin:ultronvoice|listen', { lang, onPartial: channel });
   return r?.text ?? '';
 }
 
-export async function speakNative(text: string, lang: string): Promise<void> {
-  await invoke('plugin:ultronvoice|speak', { text, lang });
+/** Android TTS with the voice attributes chosen in Settings (rate 0.7–1.5, pitch 0.6–1.4). */
+export async function speakNative(text: string, lang: string, opts: { rate?: number; pitch?: number } = {}): Promise<void> {
+  await invoke('plugin:ultronvoice|speak', { text, lang, rate: opts.rate ?? 1, pitch: opts.pitch ?? 1 });
 }
 
+/** Stop the voice only (barge-in / interrupting a reply): the ear keeps listening. */
+export function hushNative(): void {
+  void invoke('plugin:ultronvoice|hush').catch(() => undefined);
+}
+
+/** Stop both the voice and the ear (mic off, shutdown). */
 export function stopNative(): void {
   void invoke('plugin:ultronvoice|stop').catch(() => undefined);
 }

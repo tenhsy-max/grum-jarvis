@@ -16,10 +16,12 @@ val tauriProperties = Properties().apply {
 
 android {
     compileSdk = 37
+    // Kotlin package stays com.ultron.phone (MainActivity & plugins live there).
     namespace = "com.ultron.phone"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "com.ultron.phone"
+        // Grum Jarvis fork: its own application id, so it can sit beside the original Ultron app.
+        applicationId = "com.seacat.grumjarvis"
         minSdk = 24
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()

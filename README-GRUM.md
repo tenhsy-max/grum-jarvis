@@ -108,3 +108,45 @@ Invoke-RestMethod http://127.0.0.1:8000/v1/chat/completions -Method Post -Conten
 
 - Phase 2: clover `grum-worker` `PC=1` 브리지와 루프백 `/v1/grum/pc` 연동.
 - Phase 3: Pilot 안전 화이트리스트(셸 앱 차단, 보호 창 가드, 한국어 위험 단어 확인).
+
+---
+
+## B안 — 구름 자비스 안드로이드 앱 (한글화 · 구름 연결 · PersonaPlex 원리)
+
+### 앱 정보
+| 항목 | 값 |
+|---|---|
+| 표시 이름 | **구름 자비스** (`strings.xml`), Tauri productName `Grum Jarvis` |
+| applicationId | `com.seacat.grumjarvis` — 원본 `Ultron` 앱과 나란히 공존 (namespace는 `com.ultron.phone` 유지) |
+| 기본 언어/음성 | `ko-KR` (`한국어 (대한민국)`), Whisper/STT `ko`, Edge TTS `ko-KR-HyunsuMultilingualNeural` |
+| 기본 두뇌 | 로컬 `gemma3:1b` + 무료 키(OpenRouter·NVIDIA·Google) + 구름(clover) |
+| 유료 API | `ALLOW_PAID=false`, `VITE_ALLOW_PAID` 미설정 → 유료 경로는 켜기 전까지 동작하지 않음 |
+
+### 구름(clover) 연결 (API 키 하드코딩 없음)
+설정 → **구름(clover)·다른 AI 연결 (고급)** → **구름(clover) 프리셋 맞추기** →
+**API 키(구름 열쇠)를 직접 입력** → **저장** → **연결 확인**.
+
+- 주소 `https://si-character-server.seacat.workers.dev/v1` (OpenAI 호환 `/chat/completions`, SSE)
+- 모델 `grum`, 인증 `Authorization: Bearer <사용자가 입력한 키>` (clover Worker의 `GLASSES_API_KEY` 또는 파생 `gk_…` 열쇠)
+- 구름 주소는 무료 경로로 다뤄지므로 유료 스위치 없이 답합니다. 키는 휴대폰 vault(`cloudKey`)에만 저장됩니다.
+- **선행 조건 (clover 쪽 1줄)**: 앱의 WebView 출처 `http://tauri.localhost`가 clover Worker의
+  `CORS_ORIGINS`(`server/src/index.js`)에 있어야 브라우저 응답이 허용됩니다. 별도 PR로 준비했습니다.
+
+### PersonaPlex 원리 3종 (모델·설치·유료 없음 — 원리만)
+| 원리 | 반영 |
+|---|---|
+| ① 풀듀플렉스 | 설정 `풀듀플렉스`(기본 켜짐). 듣기/말하기 상태를 분리 — 휴대폰 `phoneEarLoop`이 `thinking`·`speaking` 중에도 계속 듣고, Android 인식기의 부분 결과(`onPartial`)를 받습니다. |
+| ② 즉시 끼어들기 | 말하는 중 사용자가 정말 말을 걸면(정지어 또는 한국어 포함 barge-in 판별) **TTS만 즉시 중단(`hush`)** → 남은 답변 취소 → 방금 말한 문장을 새 질문으로 받습니다. 인식기는 끊지 않아 새 문장을 그대로 듣습니다. |
+| ③ 역할·목소리 프롬프트 | 설정 **역할**(구름 자비스 비서 / 친한 친구 / 코칭 파트너) + **말투**(차분/따뜻/활기) → 시스템 프롬프트, **말 속도·높낮이** → TTS(`SpeechSynthesisUtterance` / Android TTS `setSpeechRate`·`setPitch`)에 반영. 역할/말투를 바꾸면 권장 음성 값이 함께 맞춰집니다. |
+
+### Android APK 빌드 (무료)
+**① GitHub Actions (자동)** — `.github/workflows/android-apk.yml`
+테스트 저장소 `tenhsy-max/grum-jarvis`는 공개라서 표준 러너가 무료입니다.
+Actions 탭 → **Android APK (구름 자비스)** → *Run workflow*(또는 main에 push) → 산출물 `grum-jarvis-apk` (debug, arm64-v8a)
+
+**② 노트북에서 한 줄 빌드** (JDK 17, Android SDK platform 37·build-tools 37·NDK 27, Rust Android targets 필요)
+```powershell
+cd frontend; npm ci; npm run build:tauri; cd ..\android
+..\frontend\node_modules\.bin\tauri android build --apk --debug --target aarch64
+# APK: android\src-tauri\gen\android\app\build\outputs\apk\**
+```

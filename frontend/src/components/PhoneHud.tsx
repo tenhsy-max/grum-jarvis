@@ -14,7 +14,7 @@ type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
 type Line = { role: 'user' | 'ultron' | 'system'; text: string };
 export type Sheet = 'chat' | 'activity' | 'pc';
 
-const IDEAS = ['Plan my day', 'What’s in the news today?', 'Explain something new to me'];
+const IDEAS = ['오늘 하루 계획 짜 줘', '오늘 뉴스 뭐 있어?', '새로운 거 하나 쉽게 설명해 줘'];
 
 /** Android's back button closes the top layer (settings, sheet, camera) before leaving the app. */
 export function useBack(open: boolean, closeTop: () => void) {
@@ -29,7 +29,8 @@ export function useBack(open: boolean, closeTop: () => void) {
 
 function greeting(name: string) {
   const h = new Date().getHours();
-  return `Good ${h < 12 ? 'morning' : h < 18 ? 'afternoon' : 'evening'}${name ? `, ${name}` : ''}`;
+  const time = h < 5 ? '늦은 밤' : h < 12 ? '좋은 아침' : h < 18 ? '좋은 오후' : '좋은 저녁';
+  return name ? `${time}이에요, ${name}` : `${time}이에요`;
 }
 
 export function PhoneHud(p: {
@@ -75,10 +76,10 @@ export function PhoneHud(p: {
   const waiting = phase === 'thinking' && !(last?.role === 'ultron' && last.text);
   const head = p.heard || (waiting ? asked : talked && reply ? reply : p.vision ? '' : greeting(p.callMe));
   const size = head.length < 70 ? 'l' : head.length < 190 ? 'm' : 's';
-  const state = { idle: 'Tap the core to talk', listening: 'Listening', thinking: p.local ? 'Thinking on this phone. The first answer takes the longest.' : 'Thinking', speaking: 'Speaking' }[phase];
+  const state = { idle: '핵심을 눌러 말하세요', listening: '듣는 중', thinking: p.local ? '이 휴대폰에서 생각 중이에요. 첫 답이 가장 오래 걸려요.' : '생각 중', speaking: '말하는 중' }[phase];
   const busy = phase === 'thinking' || phase === 'speaking';
   const typed = !!p.draft.trim();
-  const note = last?.role === 'system' ? last.text : p.waking ? 'The humanoid is loading. It needs the internet for that.' : '';
+  const note = last?.role === 'system' ? last.text : p.waking ? '휴머노이드를 불러오는 중이에요. 인터넷이 필요해요.' : '';
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -95,21 +96,21 @@ export function PhoneHud(p: {
 
       <header className="ph-top">
         <div className="ph-id">
-          <b>ULTRON</b>
-          <span className={p.linked ? 'on' : ''}>{p.linked ? 'Linked to your PC' : 'Standalone'}</span>
+          <b>구름 자비스</b>
+          <span className={p.linked ? 'on' : ''}>{p.linked ? 'PC에 연결됨' : '단독 실행'}</span>
         </div>
-        <button className="ph-ico" onClick={p.onLook} aria-label={p.look === 'orb' ? 'Show the humanoid' : 'Show the orb'}>
+        <button className="ph-ico" onClick={p.onLook} aria-label={p.look === 'orb' ? '휴머노이드 보기' : '오브 보기'}>
           {p.look === 'orb' ? <PersonStanding size={22} /> : <Orbit size={22} />}
         </button>
-        <button className="ph-ico" onClick={() => p.onSheet('chat')} aria-label="Chat and activity">
+        <button className="ph-ico" onClick={() => p.onSheet('chat')} aria-label="대화와 활동">
           <MessageSquareText size={22} />
         </button>
-        <button className="ph-ico" onClick={p.onSettings} aria-label="Settings">
+        <button className="ph-ico" onClick={p.onSettings} aria-label="설정">
           <Settings2 size={22} />
         </button>
       </header>
 
-      <button className="ph-core" onClick={p.onCore} aria-label={phase === 'idle' ? 'Start talking' : phase === 'listening' ? 'Stop listening' : 'Interrupt'}>
+      <button className="ph-core" onClick={p.onCore} aria-label={phase === 'idle' ? '말하기 시작' : phase === 'listening' ? '듣기 멈춤' : '끊기 (끼어들기)'}>
         <svg viewBox="0 0 400 400" aria-hidden>
           <circle cx="200" cy="200" r="190" strokeWidth="6" strokeDasharray="1 8.95" />
           <circle cx="200" cy="200" r="176" strokeWidth="1.5" strokeDasharray="120 1000" className="arc" />
@@ -127,25 +128,25 @@ export function PhoneHud(p: {
 
       {!talked && !p.vision && (
         <div className="ph-ideas">
-          <button onClick={p.onVision}><Camera size={16} aria-hidden /> Ask about what you see</button>
-          <button onClick={p.onPilot}><Crosshair size={16} aria-hidden /> Pilot: I use your phone for you</button>
+          <button onClick={p.onVision}><Camera size={16} aria-hidden /> 보이는 것 물어보기</button>
+          <button onClick={p.onPilot}><Crosshair size={16} aria-hidden /> 파일럿: 휴대폰을 대신 조작</button>
           {IDEAS.map((i) => <button key={i} onClick={() => p.onAsk(i)}>{i}</button>)}
         </div>
       )}
 
       <form className={`ph-dock ph-dock-${phase}`} onSubmit={submit}>
-        <button type="button" className={`ph-ico ${p.vision ? 'on' : ''}`} onClick={p.onVision} aria-pressed={p.vision} aria-label={p.vision ? 'Close the camera' : 'Open the camera'}>
+        <button type="button" className={`ph-ico ${p.vision ? 'on' : ''}`} onClick={p.onVision} aria-pressed={p.vision} aria-label={p.vision ? '카메라 닫기' : '카메라 열기'}>
           <Camera size={22} />
         </button>
-        <button type="button" className={`ph-ico ${p.pilot ? 'on' : ''}`} onClick={p.onPilot} aria-pressed={p.pilot} aria-label={p.pilot ? 'Switch Pilot off' : 'Switch Pilot on'}>
+        <button type="button" className={`ph-ico ${p.pilot ? 'on' : ''}`} onClick={p.onPilot} aria-pressed={p.pilot} aria-label={p.pilot ? '파일럿 끄기' : '파일럿 켜기'}>
           <Crosshair size={22} />
         </button>
-        <label className="sr-only" htmlFor="ph-input">Message Ultron</label>
-        <input id="ph-input" value={p.draft} onChange={(e) => p.onDraft(e.target.value)} placeholder={p.pilot ? 'What should I do?' : p.vision ? 'Ask about this' : 'Ask Ultron'} autoComplete="off" enterKeyHint="send" />
+        <label className="sr-only" htmlFor="ph-input">구름 자비스에게 메시지</label>
+        <input id="ph-input" value={p.draft} onChange={(e) => p.onDraft(e.target.value)} placeholder={p.pilot ? '무엇을 해 드릴까요?' : p.vision ? '이걸 물어보세요' : '구름 자비스에게 물어보세요'} autoComplete="off" enterKeyHint="send" />
         {typed ? (
-          <button type="submit" className="ph-go" aria-label="Send"><ArrowUp size={24} /></button>
+          <button type="submit" className="ph-go" aria-label="보내기"><ArrowUp size={24} /></button>
         ) : (
-          <button type="button" className="ph-go" onClick={p.onCore} aria-label={busy ? 'Stop' : phase === 'listening' ? 'Stop listening' : 'Talk'}>
+          <button type="button" className="ph-go" onClick={p.onCore} aria-label={busy ? '멈추기' : phase === 'listening' ? '듣기 멈춤' : '말하기'}>
             {busy ? <Square size={18} fill="currentColor" /> : phase === 'listening' ? <span className="ph-bars" aria-hidden><i /><i /><i /><i /></span> : <Mic size={24} />}
           </button>
         )}
@@ -153,23 +154,23 @@ export function PhoneHud(p: {
 
       {p.sheet && (
         <div className="ph-scrim" onClick={() => p.onSheet(null)}>
-          <section className="ph-sheet" role="dialog" aria-label="Chat and activity" onClick={(e) => e.stopPropagation()}>
+          <section className="ph-sheet" role="dialog" aria-label="대화와 활동" onClick={(e) => e.stopPropagation()}>
             <header>
               <div className="ph-tabs" role="tablist">
                 {(['chat', 'activity', 'pc'] as const).map((t) => (
                   <button key={t} role="tab" aria-selected={p.sheet === t} onClick={() => p.onSheet(t)}>
-                    {{ chat: 'Chat', activity: 'Activity', pc: 'My PC' }[t]}
+                    {{ chat: '대화', activity: '활동', pc: '내 PC' }[t]}
                   </button>
                 ))}
               </div>
-              <button className="ph-ico" onClick={() => p.onSheet(null)} aria-label="Close"><X size={22} /></button>
+              <button className="ph-ico" onClick={() => p.onSheet(null)} aria-label="닫기"><X size={22} /></button>
             </header>
             <div className="ph-body" ref={chatRef} role="tabpanel">
               {p.sheet === 'chat' &&
                 (log.length ? (
                   log.map((l, i) => <p key={i} className={`ph-msg ph-${l.role}`}>{l.text || '···'}</p>)
                 ) : (
-                  <p className="ph-empty">Your chats with Ultron show up here.</p>
+                  <p className="ph-empty">구름 자비스와 나눈 대화가 여기 쌓여요.</p>
                 ))}
               {p.sheet === 'activity' && p.activity}
               {p.sheet === 'pc' && p.pc}
@@ -180,28 +181,28 @@ export function PhoneHud(p: {
 
       {p.pilotCard && (
         <div className="ph-scrim" onClick={() => p.onPilotCard('close')}>
-          <section className="ph-sheet ph-pilot" role="dialog" aria-label="Pilot" onClick={(e) => e.stopPropagation()}>
+          <section className="ph-sheet ph-pilot" role="dialog" aria-label="파일럿" onClick={(e) => e.stopPropagation()}>
             <header>
-              <h2>Pilot is a premium feature. You get it free.</h2>
-              <button className="ph-ico" onClick={() => p.onPilotCard('close')} aria-label="Close"><X size={22} /></button>
+              <h2>파일럿은 유료 기능이지만, 무료로 드려요.</h2>
+              <button className="ph-ico" onClick={() => p.onPilotCard('close')} aria-label="닫기"><X size={22} /></button>
             </header>
-            <p>One person builds this. If it helps you, please give something back: a star costs nothing, a chai is ₹50, a coffee ₹200.</p>
+            <p>혼자 만드는 앱이에요. 도움이 됐다면 별표 하나면 충분해요(무료).</p>
             <div className="ph-give">
-              <button onClick={() => void openKeyPage('star')}>⭐ Give a star</button>
-              <button onClick={() => p.onPilotCard('coffee')}>☕ Chai or coffee</button>
+              <button onClick={() => void openKeyPage('star')}>⭐ 별표 주기</button>
+              <button onClick={() => p.onPilotCard('coffee')}>☕ 커피 한 잔</button>
             </div>
             {p.pilotCard === 'old' ? (
-              <p>Pilot needs Android 11 or newer.</p>
+              <p>파일럿은 Android 11 이상이 필요해요.</p>
             ) : p.pilotCard === 'off' ? (
               <>
-                <p>First, allow it once: in Android’s Accessibility settings, open <b>Ultron Pilot</b> and switch it on. Then tap Pilot here again.</p>
-                <p className="ph-fine">Is it greyed out? Open Ultron’s App info in Android settings, tap the three dots, then “Allow restricted settings”.</p>
-                <button className="ph-start" onClick={() => (p.onPilotCard('close'), void allowPilot())}>Open Android settings</button>
+                <p>먼저 한 번 허용하세요: Android의 접근성 설정에서 <b>구름 자비스 파일럿</b>을 찾아 켠 다음, 여기서 파일럿을 다시 누르세요.</p>
+                <p className="ph-fine">회색으로 막혀 있나요? Android 설정 → 구름 자비스 앱 정보 → 오른쪽 위 점 세 개 → “제한된 설정 허용”을 누르세요.</p>
+                <button className="ph-start" onClick={() => (p.onPilotCard('close'), void allowPilot())}>Android 설정 열기</button>
               </>
             ) : (
               <>
-                <p className="ph-fine">Pilot sends the words on your screen to the AI you chose. It asks before it sends, buys or deletes, never types passwords, and stays out of banking apps. Stop it with STOP.</p>
-                <button className="ph-start" onClick={() => p.onPilotCard('start')}>Start Pilot</button>
+                <p className="ph-fine">파일럿은 화면의 글자를 선택한 AI로 보내요. 보내기·결제·삭제 전에 먼저 물어보고, 비밀번호는 입력하지 않으며, 은행 앱은 건드리지 않아요. STOP으로 멈춰요.</p>
+                <button className="ph-start" onClick={() => p.onPilotCard('start')}>파일럿 시작</button>
               </>
             )}
           </section>

@@ -34,9 +34,10 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       manifest: {
-        name: 'Ultron',
-        short_name: 'Ultron',
-        description: 'On-device AI assistant',
+        name: '구름 자비스',
+        short_name: '구름 자비스',
+        lang: 'ko',
+        description: '음성으로 대화하는 개인 AI 비서 — 구름 자비스(Grum Jarvis)',
         theme_color: '#161618',
         background_color: '#161618',
         display: 'standalone',

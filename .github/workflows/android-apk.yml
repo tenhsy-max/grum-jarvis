@@ -1,0 +1,97 @@
+name: Android APK (구름 자비스)
+
+# Grum Jarvis (구름 자비스) — free APK build on GitHub Actions.
+# The repository is public, so standard runners are free. No secrets, no paid API,
+# no card: only the open-source toolchain (Node, JDK 17, Rust, Android SDK/NDK).
+#
+# Run it by hand (Actions → Android APK → Run workflow) or on push to main.
+# The APK is uploaded as the `grum-jarvis-apk` artifact (debug, arm64-v8a),
+# applicationId com.seacat.grumjarvis, so it sits beside the original Ultron app.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'frontend/**'
+      - '.github/workflows/android-apk.yml'
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: npm 11 (as pinned by package.json)
+        run: npm install -g npm@11.19.0
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Rust (stable) + Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/src-tauri -> target
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Android SDK packages (platform 37, build-tools 37, NDK 27)
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-37" "platform-tools" "build-tools;37.0.0"
+          # NDK 27 is what the app expects; if that exact build is not in the SDK
+          # repository, take the newest 27.x it offers.
+          sdkmanager "ndk;27.2.12479018" || true
+          if [ -z "$(ls "$ANDROID_SDK_ROOT/ndk" 2>/dev/null)" ]; then
+            V=$(sdkmanager --list 2>/dev/null | grep -oE 'ndk;27[0-9.]*' | sort -V | tail -1 | cut -d';' -f2)
+            [ -n "$V" ] && sdkmanager "ndk;$V"
+          fi
+          NDK=$(ls -d "$ANDROID_SDK_ROOT"/ndk/* | sort -V | tail -1)
+          echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "Using NDK: $NDK"
+
+      - name: Install frontend deps, typecheck, unit tests
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npx tsc -b
+          npx vitest run
+
+      - name: Build the web bundle for the app
+        working-directory: frontend
+        run: npm run build:tauri
+
+      - name: Build Android APK (debug, arm64)
+        working-directory: android
+        run: ../frontend/node_modules/.bin/tauri android build --apk --debug --target aarch64
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: grum-jarvis-apk
+          path: android/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 30

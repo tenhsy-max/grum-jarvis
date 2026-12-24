@@ -10,6 +10,13 @@ import { clearVaultPcKeys, readVaultPcKeys, writeVaultPcKeys, type VaultPcKeys }
 type Msg = { role: string; content: string };
 type Other = { base: string; key: string; model: string };
 export type Provider = 'nvidia' | 'openrouter' | 'google' | 'claude' | 'openai';
+/** 구름(clover) 서버 — si-character-server Worker 의 OpenAI 호환 창구 (/v1/chat/completions, model "grum"). */
+export const CLOVER_BASE = 'https://si-character-server.seacat.workers.dev/v1';
+export const CLOVER_MODEL = 'grum';
+export const CLOVER_NAME = '구름';
+/** 주소만 미리 채워 두는 프리셋. API 키(안경 열쇠)는 절대 코드에 넣지 않고 앱 설정에서 받는다. */
+export const CLOVER_PRESET = { base: CLOVER_BASE, model: CLOVER_MODEL } as const;
+export const isCloverBase = (base: string): boolean => base.trim().replace(/\/+$/, '') === CLOVER_BASE;
 /** The ones that cost you money. They answer only after you switch one on; 'other' is any AI you or the PC set up by address. */
 export type Paid = 'claude' | 'openai' | 'other';
 export const FREE: Provider[] = ['nvidia', 'openrouter', 'google'];
@@ -129,9 +136,14 @@ export function routes(link: PhoneLink, pc: AiKeys, messages: Msg[], image: stri
     }
     cloud.push({ name, key: o.key, url: `${o.base.replace(/\/+$/, '')}/chat/completions`, body });
   };
+  // 구름(clover): the user's own worker — free, so it answers without any paid switch.
+  // The key is the one typed in Settings (never hardcoded); without a key this is skipped.
+  if (isCloverBase(link.cloudBase || '') && link.cloudKey?.trim()) {
+    add(CLOVER_NAME, { base: CLOVER_BASE, key: link.cloudKey.trim(), model: (link.cloudModel || '').trim() || CLOVER_MODEL });
+  }
   // Grum Jarvis: paid keys are off unless VITE_ALLOW_PAID=1 (ALLOW_PAID=true on the PC).
   const allowPaid = import.meta.env.VITE_ALLOW_PAID === '1';
-  if (allowPaid && link.paid === 'other') {
+  if (allowPaid && link.paid === 'other' && !isCloverBase(link.cloudBase || '')) {
     if (link.cloudKey) add('Your AI', { base: link.cloudBase, key: link.cloudKey, model: link.cloudModel });
     else if (pc.other) add('Your PC’s AI', pc.other);
   }
@@ -257,6 +269,27 @@ export function why(name: string, e: unknown): string {
   if (/^5\d\d$|slow|Timeout/i.test(m)) return `${name} is busy right now. Try again in a moment.`;
   if (/fetch|network|UnknownHost|Connect|Socket/i.test(m)) return `${name} can’t be reached. Check your internet.`;
   return m.startsWith(name) ? m : `${name} didn’t answer (${m}).`;
+}
+
+/** Try the 구름(clover) connection with a tiny question. Returns '' when it works, else what to do. */
+export async function tryClover(base: string, key: string, model: string): Promise<string> {
+  if (!isCloverBase(base)) return '주소가 구름 서버 주소가 아니에요.';
+  if (!key.trim()) return 'API 키를 입력하세요.';
+  const ask = [{ role: 'user', content: 'Say OK.' }];
+  const route: Route = {
+    name: CLOVER_NAME,
+    key: key.trim(),
+    url: `${CLOVER_BASE}/chat/completions`,
+    body: { model: model.trim() || CLOVER_MODEL, messages: ask, max_tokens: 8 },
+  };
+  try {
+    for await (const _ of answer(route, ask, null, AbortSignal.timeout(25_000))) break;
+    return '';
+  } catch (e) {
+    const m = errorText(e);
+    // The free limit or a busy moment: the key itself is fine.
+    return /^(429|5\d\d)$/.test(m) ? '' : why(CLOVER_NAME, e);
+  }
 }
 
 /** Try a new key with a tiny question. Returns '' when it works, else what to do. */

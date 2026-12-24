@@ -30,6 +30,13 @@ describe('isBargeIn', () => {
     expect(isBargeIn('restart button desktop browser lyrtron', NOW)).toBe(false);
     expect(isBargeIn('hmm so', NOW)).toBe(false);
   });
+  it('hears Korean barge-in and ignores its own Korean voice', () => {
+    const KO = '오늘 날씨는 맑고 기온은 영하 2도입니다. 따뜻하게 입으세요.';
+    expect(isBargeIn('잠깐 다른 거 물어볼게', KO)).toBe(true);
+    expect(isBargeIn('오늘 날씨는 맑고 기온은 영하', KO)).toBe(false);
+    expect(isBargeIn('날씨 맑고 기온 영하', KO)).toBe(false); // its own words coming back
+    expect(isBargeIn('잠깐', KO)).toBe(false); // too short: the stop-word list handles it
+  });
 });
 
 describe('tooShortToJudge', () => {

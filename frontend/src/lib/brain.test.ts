@@ -6,7 +6,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (c: string, a: Record<string, unknown>) => (native.calls.push([c, a]), native.reply(c, a)),
 }));
 
-import { answer, copyPcKeys, forgetPaidPcKeys, gemmaArgs, keyOwner, pcKeys, routes, sseText, tryKey, warmGemma, why, type Route } from './brain';
+import { answer, CLOVER_BASE, CLOVER_MODEL, CLOVER_NAME, CLOVER_PRESET, copyPcKeys, forgetPaidPcKeys, gemmaArgs, isCloverBase, keyOwner, pcKeys, routes, sseText, tryClover, tryKey, warmGemma, why, type Route } from './brain';
 import { loadLink } from './phone';
 
 const NV = `nvapi-${'a'.repeat(40)}`;
@@ -34,7 +34,10 @@ beforeEach(() => {
   native.calls = [];
   native.reply = () => undefined;
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
 
 describe('which brain answers', () => {
   it('uses the PC’s keys, but your own key wins', () => {
@@ -150,24 +153,60 @@ it('Google is asked directly, with a thinking level it accepts', () => {
   expect(why('Google', new Error('400'))).toMatch(/didn’t accept the key/);
 });
 
-it('a paid AI never answers unless you switched that one on', () => {
+it('a paid AI never answers unless you switched that one on (and VITE_ALLOW_PAID=1)', () => {
   const other = { base: 'https://api.deepseek.com/v1', key: 'ds', model: 'x' };
   const all = { ...link, claude: CL, openai: OA, nvidia: NV, cloudKey: 'mine' };
   const got = (more: object) => [...new Set(names(routes({ ...all, ...more }, { claude: CL, openai: OA, openrouter: OR, other }, ask, null, true)))];
+  // Grum Jarvis fork: ALLOW_PAID=false by default → no paid route at all.
   expect(got({})).toEqual(['NVIDIA', 'OpenRouter', 'Gemma']);
+  expect(got({ paid: 'claude' })).toEqual(['NVIDIA', 'OpenRouter', 'Gemma']);
+  expect(got({ paid: 'other' })).toEqual(['NVIDIA', 'OpenRouter', 'Gemma']);
+  expect(got({ off: ['nvidia'] })).toEqual(['OpenRouter', 'Gemma']);
+  vi.stubEnv('VITE_ALLOW_PAID', '1');
   expect(got({ paid: 'claude' })).toEqual(['Claude', 'NVIDIA', 'OpenRouter', 'Gemma']);
   expect(got({ paid: 'other' })).toEqual(['Your AI', 'NVIDIA', 'OpenRouter', 'Gemma']);
-  expect(got({ off: ['nvidia'] })).toEqual(['OpenRouter', 'Gemma']);
   expect(why('OpenAI', new Error('429'))).toMatch(/enough credits/);
 });
 
 it('Claude and OpenAI never get the temperature they refuse, not even as the PC’s own choice', () => {
+  vi.stubEnv('VITE_ALLOW_PAID', '1');
   const extra = { temperature: 0.6, max_tokens: 300 };
   const other = { base: 'https://api.anthropic.com/v1', key: CL, model: 'claude-haiku-5-5' };
   for (const paid of ['claude', 'openai', 'other'] as const) {
     const r = routes({ ...link, claude: CL, openai: OA, nvidia: NV, paid }, { other }, ask, null, false, extra).map((x) => 'body' in x && [x.body.temperature, x.body.max_tokens, x.body.max_completion_tokens]);
     expect(r).toEqual([[undefined, undefined, 2000], [0.6, 300, undefined]]);
   }
+});
+
+describe('구름(clover) 프리셋', () => {
+  const cloverKey = `gk_${'a'.repeat(40)}`;
+  it('sends to the clover worker with model grum and a Bearer key typed by the user, without any paid switch', async () => {
+    expect(CLOVER_PRESET).toEqual({ base: CLOVER_BASE, model: CLOVER_MODEL });
+    expect(CLOVER_BASE).toBe('https://si-character-server.seacat.workers.dev/v1');
+    expect(CLOVER_MODEL).toBe('grum');
+    expect(isCloverBase(`${CLOVER_BASE}/`)).toBe(true);
+    expect(isCloverBase('https://openrouter.ai/api/v1')).toBe(false);
+    const l = { ...link, cloudBase: CLOVER_BASE, cloudKey: cloverKey, cloudModel: '' };
+    const r = routes(l, {}, ask, null, false);
+    expect(names(r)).toEqual([CLOVER_NAME]);
+    expect(r[0]).toMatchObject({ name: CLOVER_NAME, key: cloverKey, url: `${CLOVER_BASE}/chat/completions`, body: { model: 'grum' } });
+    // no key → no route (and never a hardcoded key)
+    expect(routes({ ...l, cloudKey: '' }, {}, ask, null, false)).toEqual([]);
+  });
+  it('parses the worker’s OpenAI SSE and reports a refused key', async () => {
+    const l = { ...link, cloudBase: CLOVER_BASE, cloudKey: cloverKey };
+    const [route] = routes(l, {}, ask, null, false);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: '안녕하세요' } }] })}\n\ndata: [DONE]\n`, { status: 200 })));
+    expect(await all(route)).toBe('안녕하세요');
+    expect(await tryClover(CLOVER_BASE, cloverKey, 'grum')).toBe('');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 401 })));
+    expect(await tryClover(CLOVER_BASE, cloverKey, 'grum')).toMatch(/didn’t accept the key/);
+  });
+  it('keeps clover ahead of the free cloud keys, and leaves other custom AIs behind the paid switch', () => {
+    vi.stubEnv('VITE_ALLOW_PAID', '1');
+    const l = { ...link, cloudBase: CLOVER_BASE, cloudKey: 'gk_x', nvidia: NV, paid: 'other' as const };
+    expect(names(routes(l, {}, ask, null, false))).toEqual([CLOVER_NAME, 'NVIDIA']);
+  });
 });
 
 it('loads Gemma early only when it will be the one to answer', async () => {

@@ -3,9 +3,11 @@ import type React from 'react';
 import { useNavigate } from 'react-router';
 import { ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
-import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, onPhone, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
+import { cameraCommand, checkLink, fetchHistory, hub, hushNative, isSynced, listenOnce, loadLink, logTurn, onPhone, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { isBargeIn, isPastEcho } from '../lib/echo';
+import { decideHeard, earsActive, shouldBargeOnPartial, STOP_WORDS, stripWake, WAKE_RE } from '../lib/voiceFlow';
+import { buildSystemPrompt, PERSONA_IDS, PERSONAS, TONE_IDS, TONES, voiceDefaults, type PersonaId, type ToneId } from '../lib/persona';
 import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, isOwnerBlob, type Verdict } from '../lib/voiceCheck';
 import { monthStats } from '../lib/supportStats';
 import { shouldAutoStartMic, transcriptStandbyHint } from '../lib/handsFree';
@@ -81,6 +83,10 @@ type Settings = {
   sensitivity: number; // 1 (noisy room) .. 5 (quiet room)
   pauseMs: number; // silence that ends your sentence
   bargeIn: boolean; // talking while Ultron speaks interrupts it
+  fullDuplex: boolean; // PersonaPlex principle: keep listening (ear loop, partial results) while thinking/speaking
+  persona: PersonaId; // role preset → system prompt + TTS voice attributes
+  tone: ToneId; // speaking style → system prompt
+  pitch: number; // TTS pitch (0.6–1.4)
   orb: 'neural' | 'classic'; // neural = v3 particle orb (WebGL), classic = filament web
 };
 
@@ -101,6 +107,10 @@ const DEFAULTS: Settings = {
   sensitivity: 3,
   pauseMs: 1600,
   bargeIn: true,
+  fullDuplex: true,
+  persona: 'jarvis',
+  tone: 'calm',
+  pitch: 1.0,
   orb: 'neural',
 };
 
@@ -112,9 +122,8 @@ const HISTORY_LIMIT = 12;
 const FRESH_KEY = 'ultron.freshFrom'; // history before this (unix s) isn't sent to the model
 const NEW_CHAT = /^\W*(ultron\W+)?(start (a )?)?(new|fresh) (conversation|chat)\W*$|^\W*(ultron\W+)?forget (this|our) (conversation|chat)\W*$/i;
 const FOLLOW_UP_MS = 30000; // wake word needed again after 30 s of quiet
-// Saying just one of these while Ultron talks stops it, with no reply.
+// Saying just one of these while Ultron talks stops it, with no reply: see lib/voiceFlow.ts.
 const LEARN_VOICE = /\b(learn|train on|record|set up|remember) my voice\b/i;
-const STOP_WORDS = /^\s*(ok(ay)?\s+)?((ultron|ultron)\s+)?(stop|wait|hold on|enough|shut up|quiet|ruko|bas|chup|그만|멈춰|조용|취소|중지|스톱|정지)\b[\s.!,]*(ultron|ultron|please)?[\s.!]*$/i;
 const THRESHOLDS = [0.035, 0.026, 0.018, 0.012, 0.008];
 
 type Ring = { buf: Float32Array; pos: number; rate: number; stop: () => void };
@@ -147,36 +156,8 @@ function loadSettings(): Settings {
 
 /** brief: for Gemma on the phone, which reads its rules slowly and has no PC setup to explain. */
 function systemPrompt(s: Settings, brief = false): string {
-  const length =
-    s.replyStyle === 'short'
-      ? 'Reply in one to three short spoken sentences.'
-      : 'Reply thoroughly but conversationally, in short spoken sentences.';
-  const language =
-    s.lang === 'ko-KR'
-      ? '항상 한국어로 답하세요. 짧은 구어체 1~3문장, 마크다운·목록·이모지 금지.'
-      : s.lang === 'pt-BR'
-      ? 'Always reply in Brazilian Portuguese, whatever language the request is in. Address the user as "senhor".'
-      : s.lang === 'hi-IN'
-      ? 'Reply in simple spoken Hindi written in Devanagari script (keep English tech words in Latin letters).'
-      : // Hindi in Latin letters ("haan sir") goes to the English voice and comes out mangled.
-        'Reply in English. If the user speaks Hindi or Hinglish, reply in simple Hindi written in Devanagari script ' +
-        '(keep English tech words in Latin letters). Never write Hindi words in Latin letters: the voice cannot say them.';
-  if (brief)
-    return (
-      'You are Grum Jarvis (구름 자비스), a calm, precise personal AI assistant speaking out loud. ' +
-      `${s.lang === 'ko-KR' ? language : s.lang === 'hi-IN' ? language : 'Reply in English, or in Devanagari if the user speaks Hindi.'} ${length} No markdown, lists or emoji. ` +
-      (s.callMe ? `Call the user "${s.callMe}" sometimes. ` : '') +
-      `It is ${new Date().toLocaleString()}.`
-    );
-  return (
-    'Your name is Grum Jarvis (구름 자비스): a calm, confident, precise and highly capable personal AI assistant. You are speaking out loud. ' +
-    'Never call yourself by a model name, and never mention the model provider. ' +
-    'If asked who you are, say you are Grum Jarvis, the user\'s local personal assistant. ' +
-    'Speech-to-text can mishear; if a request looks garbled, briefly ask the user to repeat it. ' +
-    `${language} ${length} Never use markdown, lists, code blocks or emoji. ` +
-    (s.callMe ? `Address the user as "${s.callMe}" occasionally. ` : '') +
-    `The current time is ${new Date().toLocaleString()}.`
-  );
+  // Grum Jarvis persona/tone (PersonaPlex principle 3) → Korean identity prompt by default.
+  return buildSystemPrompt({ lang: s.lang, replyStyle: s.replyStyle, callMe: s.callMe, persona: s.persona, tone: s.tone }, brief);
 }
 
 function cleanForSpeech(text: string, creator = ''): string {
@@ -544,6 +525,8 @@ export function UltronPage() {
   const streamRef = useRef<MediaStream | null>(null);
   const phoneEarsRef = useRef(false); // Android: mic on (the phone's own recognizer)
   const resumeRef = useRef<() => void>(() => {});
+  const phoneEarLoopRef = useRef<() => Promise<void>>(async () => {});
+  const phoneLoopRunningRef = useRef(false);
   const micAnalyserRef = useRef<AnalyserNode | null>(null);
   const pcmRef = useRef<Ring | null>(null); // the last 20 s of mic audio, for the voice check
   const outAnalyserRef = useRef<AnalyserNode | null>(null);
@@ -694,10 +677,11 @@ export function UltronPage() {
     // After Ultron stops, a short answer like "send"/"cancel" is the user,
     // even though the draft read-back contains those words.
     if (phaseRef.current === 'listening' && /^\s*(send|yes|yeah|ok|cancel|no|nope|haan|nahi|stop)\b/i.test(heard)) return false;
-    const reply: string[] = spokenRef.current.toLowerCase().match(/[a-z0-9']+/g) ?? [];
-    const all: string[] = heard.toLowerCase().match(/[a-z0-9']+/g) ?? [];
+    const reply: string[] = spokenRef.current.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
+    const all: string[] = heard.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
     // Ignore little words ("the", "to", "it") that match any reply.
-    const words = all.filter((w) => w.length > 3);
+    const long = (w: string) => (/[\uac00-\ud7a3]/.test(w) ? w.length >= 2 : w.length > 3);
+    const words = all.filter(long);
     if (!words.length) return all.length > 0 && all.every((w) => reply.includes(w));
     if (!reply.length) return false;
     // Loose match: recognizers mishear our own voice ("Draft saved" -> "Draft
@@ -715,7 +699,7 @@ export function UltronPage() {
   const stripEcho = useCallback((heard: string): string => {
     const recent = phaseRef.current === 'speaking' || phaseRef.current === 'thinking' || Date.now() - spokeAtRef.current < 4000;
     if (!recent) return heard;
-    const norm = (w: string) => w.toLowerCase().replace(/[^a-z0-9']/g, '');
+    const norm = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '');
     const reply = (spokenRef.current.match(/\S+/g) ?? []).map(norm).filter(Boolean);
     const toks = heard.match(/\S+/g) ?? [];
     const words = toks.map(norm);
@@ -856,26 +840,11 @@ export function UltronPage() {
   /** Back to listening if the mic is live, else standby. */
   const resume = useCallback(() => {
     if (onPhone()) {
-      // Android: the phone's recognizer, one sentence at a time, while the mic is on.
+      // Android: the ear loop (below) listens while the mic is on. In full duplex it keeps
+      // listening while Grum Jarvis thinks and speaks, to catch a stop word or a barge-in.
       if (!phoneEarsRef.current) return go('idle');
       go('listening');
-      void listenOnce(settingsRef.current.lang).then(
-        (said) => {
-          if (!phoneEarsRef.current || phaseRef.current !== 'listening') return;
-          if (!said) return resumeRef.current();
-          // The phone's recognizer gives no audio to check: refused while a yes is pending (#81).
-          void checkNoAudio().then((v) => {
-            if (v.owner) return heardRef.current(said);
-            setLog((l) => [...l, { role: 'system', text: ignoredNote(said, v) }]);
-            resumeRef.current();
-          });
-        },
-        (e) => {
-          phoneEarsRef.current = false;
-          go('idle');
-          setLog((l) => [...l, { role: 'system', text: `Microphone: ${(e as Error)?.message ?? e}` }]);
-        },
-      );
+      void phoneEarLoopRef.current();
       return;
     }
     if (!streamRef.current) return go('idle');
@@ -915,12 +884,14 @@ export function UltronPage() {
         // Hindi needs a Hindi voice: an English one mangles it
         const hindi = /[\u0900-\u097f]/.test(text);
         // Android's WebView has no speechSynthesis: the phone's own voice instead.
-        if (onPhone()) return void speakNative(text, hindi ? 'hi-IN' : s.lang).catch(() => undefined).then(resolve);
+        // Persona/tone → TTS rate & pitch attributes from Settings.
+        if (onPhone()) return void speakNative(text, hindi ? 'hi-IN' : s.lang, { rate: s.rate, pitch: s.pitch }).catch(() => undefined).then(resolve);
         const u = new SpeechSynthesisUtterance(text);
         const v = hindi ? speechSynthesis.getVoices().find((x) => x.lang === 'hi-IN') : pickBrowserVoice(s.browserVoice, s.lang);
         if (v) u.voice = v;
         u.lang = hindi ? 'hi-IN' : s.lang;
         u.rate = s.rate;
+        u.pitch = s.pitch;
         u.onend = u.onerror = () => resolve();
         speechSynthesis.speak(u);
       }),
@@ -934,7 +905,9 @@ export function UltronPage() {
     markSpoke(); // keep filtering echo of the cut-off reply
     abortRef.current?.abort();
     abortRef.current = null;
-    if (onPhone()) stopNative();
+    // Stop the voice at once. On the phone only the TTS stops (hush): the recognizer keeps
+    // listening so the words that barged in still arrive as the next question.
+    if (onPhone()) hushNative();
     else speechSynthesis.cancel();
     try {
       sourceRef.current?.stop();
@@ -943,6 +916,72 @@ export function UltronPage() {
     }
     sourceRef.current = null;
   }, []);
+
+  // --------------------------------------------------- phone ears (full duplex)
+  /**
+   * PersonaPlex principle (rules only, no model): on the phone, listening and speaking are
+   * independent. This loop runs while the phone mic is on — hearing questions in the
+   * 'listening' phase and, with fullDuplex, also while Grum Jarvis thinks and speaks.
+   * Partial words from Android's recognizer (onPartial) stop the TTS the moment the user
+   * really starts talking (barge-in); the same listen then finishes and becomes the new
+   * question. Its own voice coming back through the mic is ignored.
+   */
+  const phoneEarLoop = useCallback(async () => {
+    if (phoneLoopRunningRef.current) return;
+    phoneLoopRunningRef.current = true;
+    try {
+      while (phoneEarsRef.current && onPhone()) {
+        const s = settingsRef.current;
+        if (!earsActive(phaseRef.current, s.fullDuplex, true)) {
+          await new Promise((r) => setTimeout(r, 120));
+          continue;
+        }
+        let barged = false;
+        // Partial words are used only to stop the voice early (barge-in); the callback checks the
+        // live phase, since a reply may start right after this listen begins.
+        const onPartial =
+          s.fullDuplex && s.bargeIn
+            ? (part: string) => {
+                if (barged || !phoneEarsRef.current) return;
+                const cur = settingsRef.current;
+                const hit = shouldBargeOnPartial({
+                  phase: phaseRef.current,
+                  fullDuplex: cur.fullDuplex,
+                  bargeIn: cur.bargeIn,
+                  stopWord: STOP_WORDS.test(part),
+                  barge: isBargeIn(part, spokenRef.current),
+                });
+                if (!hit) return;
+                barged = true;
+                hushNative(); // stop TTS at once; the recognizer keeps running
+                interrupt(); // drop the rest of the reply
+                go('listening');
+              }
+            : undefined;
+        let said = '';
+        try {
+          said = await listenOnce(s.lang, onPartial);
+        } catch (e) {
+          phoneEarsRef.current = false;
+          go('idle');
+          setLog((l) => [...l, { role: 'system', text: `Microphone: ${(e as Error)?.message ?? e}` }]);
+          break;
+        }
+        if (!phoneEarsRef.current) break;
+        if (!said) continue; // silence, or the listen was cancelled: listen again
+        if (!barged && isEcho(said)) continue; // its own voice from the speaker, not the user
+        // The phone's recognizer gives no audio to check: refused while a yes is pending (#81).
+        void checkNoAudio().then((v) => {
+          if (!phoneEarsRef.current) return;
+          if (v.owner) return heardRef.current(said);
+          setLog((l) => [...l, { role: 'system', text: ignoredNote(said, v) }]);
+        });
+      }
+    } finally {
+      phoneLoopRunningRef.current = false;
+    }
+  }, [go, interrupt, isEcho]);
+  phoneEarLoopRef.current = phoneEarLoop;
 
   // ------------------------------------------------------------- conversation
   const respond = useCallback(
@@ -1258,14 +1297,20 @@ export function UltronPage() {
       console.info('[ultron] heard:', JSON.stringify(said));
       // Always listening: speaking over Ultron interrupts it (echo of its own
       // voice was already filtered out by the recognizer).
-      if (phaseRef.current === 'thinking' || phaseRef.current === 'speaking') {
-        if (!settingsRef.current.bargeIn) return;
-        // Only you stop it: a stop word, or words that are mostly not its own.
-        if (!STOP_WORDS.test(said) && !isBargeIn(said, spokenRef.current)) return;
-        interrupt();
-      }
+      // PersonaPlex principle 2 (barge-in): stop word or real speech over the voice → cut it off.
+      const outcome = decideHeard({
+        phase: phaseRef.current,
+        bargeIn: settingsRef.current.bargeIn,
+        stopWord: STOP_WORDS.test(said),
+        barge: isBargeIn(said, spokenRef.current),
+      });
+      if (outcome === 'ignore-echo') return;
+      if (outcome === 'interrupt-answer') interrupt();
       // "stop" / "wait" just silences Ultron (already done above); no reply.
-      if (STOP_WORDS.test(said)) return resume();
+      if (STOP_WORDS.test(said)) {
+        if (outcome === 'interrupt-stop') interrupt();
+        return resume();
+      }
       const ignore = (why: string) => {
         if (said) setLog((l) => [...l, { role: 'system', text: `Ignored “${said}” (${why}).` }]);
         resume();
@@ -1273,14 +1318,12 @@ export function UltronPage() {
       // Whisper hallucinates short filler on near-silence; ignore it.
       if (said.length < 2 || /^(thank you\.?|you\.?|bye\.?|\.+)$/i.test(said)) return ignore('sounded like noise');
       if (settingsRef.current.wakeWord) {
-        // ponytail: fuzzy list of how speech-to-text tends to mishear "Ultron".
-        const WAKE = /\b(ultron|ultrons|ultran|altron|alltron|all tron|ul tron|ultra on)\b/i;
         // Only the first question needs the wake word; follow-ups within
         // FOLLOW_UP_MS of Ultron finishing a reply are heard directly.
         const awake = Date.now() < awakeRef.current;
-        if (!awake && !WAKE.test(said)) return ignore('no “Ultron” wake word — turn it off in Settings to talk freely');
+        if (!awake && !WAKE_RE.test(said)) return ignore('no wake word — turn it off in Settings to talk freely');
         if (!awake) orbBeat('wakeAt');
-        said = said.replace(new RegExp(`^.*?${WAKE.source}[,.!?]?\\s*`, 'i'), '') || 'Yes?';
+        said = stripWake(said);
       }
       await respond(said, true);
     },
@@ -1365,6 +1408,11 @@ export function UltronPage() {
     pcmRef.current?.stop();
     pcmRef.current = null;
     micAnalyserRef.current = null;
+    if (onPhone()) {
+      // Phone: mic off ends the ear loop too (it sees phoneEarsRef false) and cancels the recognizer.
+      phoneEarsRef.current = false;
+      stopNative();
+    }
     if (phaseRef.current === 'listening') go('idle');
   }, [go, stopRecorder]);
 
@@ -1633,15 +1681,15 @@ export function UltronPage() {
   const accent = ACCENTS[settings.accent].c;
   const listening = (!!streamRef.current || phoneEarsRef.current) && phase !== 'idle';
   const statusText = {
-    idle: 'Standby',
+    idle: '대기 중',
     listening:
       settings.wakeWord && now.getTime() >= awakeUntil
-        ? 'Listening for “Ultron”'
+        ? '“구름아” 기다리는 중'
         : settings.wakeWord
-          ? `Listening · follow-up ${Math.max(0, Math.ceil((awakeUntil - now.getTime()) / 1000))}s`
-          : 'Listening',
-    thinking: 'Processing',
-    speaking: 'Speaking',
+          ? `듣는 중 · 후속 질문 ${Math.max(0, Math.ceil((awakeUntil - now.getTime()) / 1000))}초`
+          : '듣는 중',
+    thinking: '생각 중',
+    speaking: '말하는 중',
   }[phase];
 
   return (
@@ -1687,8 +1735,8 @@ export function UltronPage() {
       <div className="jv-grid" aria-hidden />
       {/* Credit on every launch and in every screen recording */}
       <div className="jv-splash" aria-hidden>
-        <div className="jv-brand">U·L·T·R·O·N</div>
-        <div className="jv-sub">Open Ultron · by Nitish</div>
+        <div className="jv-brand">구름 자비스</div>
+        <div className="jv-sub">Grum Jarvis · Open Ultron by Nitish</div>
         <div className="jv-sub jv-url">{REPO}</div>
       </div>
 
@@ -1733,26 +1781,26 @@ export function UltronPage() {
                 ))}
               </ol>
             ) : (
-              <p className="ph-empty">{link === 'synced' ? 'Nothing yet. Ask me to do something on your PC.' : 'Link your PC in Settings to see what Ultron does there.'}</p>
+              <p className="ph-empty">{link === 'synced' ? '아직 없어요. PC에서 해 달라고 부탁해 보세요.' : '설정에서 PC를 연결하면 구름 자비스가 PC에서 한 일이 여기 보여요.'}</p>
             )
           }
           pc={
             stats && link === 'synced' ? (
               <>
                 <div className="jv-meters">
-                  <Meter label="Processor" pct={stats.cpu} value={`${Math.round(stats.cpu)}%`} spark={cpuHist} />
-                  <Meter label="Memory" pct={(100 * stats.ram_used) / stats.ram_total} value={`${stats.ram_used} / ${stats.ram_total} GB`} />
-                  {stats.gpu && <Meter label="Graphics" pct={stats.gpu.util} value={`${Math.round(stats.gpu.util)}%`} />}
+                  <Meter label="CPU" pct={stats.cpu} value={`${Math.round(stats.cpu)}%`} spark={cpuHist} />
+                  <Meter label="메모리" pct={(100 * stats.ram_used) / stats.ram_total} value={`${stats.ram_used} / ${stats.ram_total} GB`} />
+                  {stats.gpu && <Meter label="그래픽" pct={stats.gpu.util} value={`${Math.round(stats.gpu.util)}%`} />}
                 </div>
                 <dl>
-                  <dt>Brain</dt>
-                  <dd>{stats.model ? stats.model.split('/').pop() : 'Cloud'}</dd>
-                  <dt>Running for</dt>
+                  <dt>두뇌</dt>
+                  <dd>{stats.model ? stats.model.split('/').pop() : '클라우드'}</dd>
+                  <dt>가동 시간</dt>
                   <dd>{uptime(stats.uptime_s)}</dd>
                 </dl>
               </>
             ) : (
-              <p className="ph-empty">Link your PC in Settings to see how it’s doing.</p>
+              <p className="ph-empty">설정에서 PC를 연결하면 PC 상태가 여기 보여요.</p>
             )
           }
         />
@@ -1760,9 +1808,9 @@ export function UltronPage() {
       <>
       <header className="jv-top">
         <div>
-          <div className="jv-brand">U·L·T·R·O·N</div>
+          <div className="jv-brand">구름 자비스</div>
           <div className="jv-sub">
-            {link === 'pc' ? 'Neural interface · online' : link === 'synced' ? 'Phone · linked to PC' : 'Phone · standalone'}
+            {link === 'pc' ? '뉴럴 인터페이스 · 온라인' : link === 'synced' ? '휴대폰 · PC에 연결됨' : '휴대폰 · 단독 실행'}
           </div>
           <a className="jv-credit" href={`https://${REPO}`} target="_blank" rel="noopener noreferrer">
             Open Ultron · {REPO}
@@ -1776,9 +1824,9 @@ export function UltronPage() {
           <button
             className={`jv-icon ${vision ? 'jv-icon-on' : ''}`}
             onClick={() => setVision((v) => !v)}
-            aria-label={vision ? 'Exit vision mode' : 'Vision mode'}
+            aria-label={vision ? '시각 모드 끄기' : '시각 모드'}
             aria-pressed={vision}
-            title="Vision mode: show Ultron anything through your webcam"
+            title="시각 모드: 웹캠으로 보이는 것을 구름 자비스에게 보여 주기"
           >
             <Eye size={18} />
           </button>
@@ -1802,10 +1850,10 @@ export function UltronPage() {
       </header>
 
       <main className="jv-stage">
-        <aside className={`jv-panel jv-log ${folded.log ? 'jv-folded' : ''}`} aria-label="Transcript">
+        <aside className={`jv-panel jv-log ${folded.log ? 'jv-folded' : ''}`} aria-label="대화 기록">
           <button className="jv-fold" onClick={() => fold('log')} aria-expanded={!folded.log}>
-            <h2>Transcript</h2>
-            {folded.log && <span className="jv-sum">{[...log].reverse().find((l) => l.role !== 'system' && l.text)?.text ?? 'No messages yet'}</span>}
+            <h2>대화 기록</h2>
+            {folded.log && <span className="jv-sum">{[...log].reverse().find((l) => l.role !== 'system' && l.text)?.text ?? '아직 메시지가 없어요'}</span>}
             <ChevronDown className="jv-chev" size={16} aria-hidden />
           </button>
           <div className="jv-body" inert={folded.log}>
@@ -1813,7 +1861,7 @@ export function UltronPage() {
             {!log.some((l) => l.role !== 'system') && <p className="jv-hint">{transcriptStandbyHint(!!settings.autoListen, !!settings.wakeWord)}</p>}
             {log.map((l, i) => (l.role !== 'system' || isIgnoredNote(l.text)) && (
               <p key={i} className={`jv-line jv-${l.role}`}>
-                <b>{l.role === 'user' ? 'You' : l.role === 'ultron' ? 'Ultron' : 'System'}</b>
+                <b>{l.role === 'user' ? '나' : l.role === 'ultron' ? '구름 자비스' : '시스템'}</b>
                 {l.text || <span className="jv-dots" aria-label="thinking">···</span>}
               </p>
             ))}
@@ -1822,7 +1870,7 @@ export function UltronPage() {
         </aside>
 
         <div className="jv-core-wrap">
-          <button className="jv-core" onClick={onCore} aria-label={phase === 'idle' ? 'Start listening' : phase === 'listening' ? 'Stop listening' : 'Interrupt'}>
+          <button className="jv-core" onClick={onCore} aria-label={phase === 'idle' ? '듣기 시작' : phase === 'listening' ? '듣기 멈춤' : '끊기 (끼어들기)'}>
             <svg viewBox="0 0 400 400" className="jv-rings" aria-hidden>
               <g className="r1"><circle cx="200" cy="200" r="192" strokeWidth="9" strokeDasharray="1.4 5.3" opacity=".55" /></g>
               <g className="r1"><circle cx="200" cy="200" r="192" strokeWidth="16" strokeDasharray="2.5 98" /></g>
@@ -1848,11 +1896,11 @@ export function UltronPage() {
                 aria-pressed={!!settings.autoListen}
                 title="Hands-free mode: start listening automatically without pressing Space."
               >
-                <Mic size={16} aria-hidden /> {settings.autoListen ? 'Hands-free on' : 'Hands-free'}
+                <Mic size={16} aria-hidden /> {settings.autoListen ? '핸즈프리 켜짐' : '핸즈프리'}
               </button>
             )}
             <button className={`jv-vis-pill ${vision ? 'jv-on' : ''}`} onClick={() => setVision((v) => !v)} aria-pressed={vision}>
-              <Eye size={16} aria-hidden /> {vision ? 'Exit vision' : 'Vision mode'}
+              <Eye size={16} aria-hidden /> {vision ? '시각 모드 종료' : '시각 모드'}
             </button>
             {!onPhone() && (
               <button
@@ -1861,7 +1909,7 @@ export function UltronPage() {
                 aria-pressed={!!pilot}
                 title="Pilot mode: tell Ultron what to do and it drives your mouse and keyboard. Esc twice stops it."
               >
-                <Crosshair size={16} aria-hidden /> {pilot ? `Pilot · ${pilot.slice(0, 28)}` : 'Pilot mode'}
+                <Crosshair size={16} aria-hidden /> {pilot ? `파일럿 · ${pilot.slice(0, 28)}` : '파일럿 모드'}
               </button>
             )}
           </div>
@@ -1871,7 +1919,7 @@ export function UltronPage() {
         <div className="jv-right">
         <aside className={`jv-panel jv-sys ${folded.sys ? 'jv-folded' : ''}`} aria-label="System status">
           <button className="jv-fold" onClick={() => fold('sys')} aria-expanded={!folded.sys}>
-            <h2>System</h2>
+            <h2>시스템</h2>
             {folded.sys && stats && (
               <span className="jv-sum jv-sum-meters">
                 <Meter mini label="CPU" pct={stats.cpu} />
@@ -2152,10 +2200,10 @@ export function UltronPage() {
       )}
       {showSettings && (
         <div className="jv-scrim" onClick={() => setShowSettings(false)}>
-          <aside className="jv-drawer" role="dialog" aria-label="Ultron settings" onClick={(e) => e.stopPropagation()}>
+          <aside className="jv-drawer" role="dialog" aria-label="구름 자비스 설정" onClick={(e) => e.stopPropagation()}>
             <div className="jv-drawer-head">
-              <h2>Settings</h2>
-              <button className="jv-icon" onClick={() => setShowSettings(false)} aria-label="Close settings">
+              <h2>설정</h2>
+              <button className="jv-icon" onClick={() => setShowSettings(false)} aria-label="설정 닫기">
                 <X size={18} />
               </button>
             </div>
@@ -2165,18 +2213,61 @@ export function UltronPage() {
                 onSetup={() => setSetup('start')}
                 onForget={() => (forgetPcKeys(), savePhoneLink({ ...phoneLink, address: '', key: '', standalone: true, paid: '' }))} />
             )}
+
+            <fieldset>
+              <legend>역할 · 말투 · 목소리</legend>
+              <label>
+                역할
+                <select
+                  value={settings.persona}
+                  onChange={(e) => {
+                    const persona = e.target.value as PersonaId;
+                    update({ persona, ...voiceDefaults(persona, settings.tone) });
+                  }}
+                >
+                  {PERSONA_IDS.map((id) => (
+                    <option key={id} value={id}>
+                      {PERSONAS[id].label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p className="jv-hint">{PERSONAS[settings.persona]?.blurb}</p>
+              <label>
+                말투
+                <select
+                  value={settings.tone}
+                  onChange={(e) => {
+                    const tone = e.target.value as ToneId;
+                    update({ tone, ...voiceDefaults(settings.persona, tone) });
+                  }}
+                >
+                  {TONE_IDS.map((id) => (
+                    <option key={id} value={id}>
+                      {TONES[id].label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                목소리 높낮이 <output>{settings.pitch.toFixed(2)}×</output>
+                <input type="range" min="0.6" max="1.4" step="0.05" value={settings.pitch} onChange={(e) => update({ pitch: Number(e.target.value) })} />
+              </label>
+              <p className="jv-hint">역할·말투는 시스템 프롬프트에, 말 속도·높낮이는 TTS에 반영됩니다. 역할이나 말투를 바꾸면 권장 목소리 값도 함께 맞춰져요.</p>
+            </fieldset>
+
             {adhd !== null && (
               <fieldset>
-                <legend>Accessibility</legend>
+                <legend>접근성</legend>
                 <label className="jv-check">
                   <input type="checkbox" checked={adhd} onChange={(e) => toggleAdhd(e.target.checked)} />
-                  ADHD mode (short answers, the next step first, one step at a time)
+                  ADHD 모드 (짧게 답하고, 다음 한 걸음을 먼저 하나씩)
                 </label>
               </fieldset>
             )}
 
             <fieldset>
-              <legend>Theme</legend>
+              <legend>테마</legend>
               <div className="jv-swatches">
                 {(Object.keys(ACCENTS) as Accent[]).map((k) => (
                   <button
@@ -2192,23 +2283,23 @@ export function UltronPage() {
             </fieldset>
 
             <label>
-              Look
+              모습
               <select value={look} onChange={(e) => setLook(e.target.value as Look)}>
-                <option value="orb">Orb</option>
-                <option value="humanoid">Humanoid (Sentinel hologram, full screen)</option>
+                <option value="orb">오브</option>
+                <option value="humanoid">휴머노이드 (Sentinel 홀로그램, 전체 화면)</option>
               </select>
             </label>
 
             <label>
-              Core
+              코어
               <select value={settings.orb} onChange={(e) => update({ orb: e.target.value as Settings['orb'] })}>
-                <option value="neural">Neural orb (red dust cloud, reacts to every state)</option>
-                <option value="classic">Classic web (lighter, no WebGL)</option>
+                <option value="neural">뉴럴 오브 (붉은 먼지 구름, 모든 상태에 반응)</option>
+                <option value="classic">클래식 웹 (가볍게, WebGL 없이)</option>
               </select>
             </label>
 
             <label>
-              Brain
+              두뇌
               <select value={settings.model} onChange={(e) => update({ model: e.target.value as Settings['model'] })}>
                 <option value="gemma3:1b">로컬 (gemma3:1b, 무료·비공개)</option>
               </select>
@@ -2216,18 +2307,18 @@ export function UltronPage() {
 
             {!onPhone() && (<>
             <label>
-              Speech recognition
+              음성 인식
               <select value={settings.ears} onChange={(e) => update({ ears: e.target.value as Settings['ears'] })}>
-                <option value="browser">Instant (browser, live captions; audio goes to Microsoft/Google)</option>
-                <option value="whisper">Private (local Whisper, ~2–4 s slower)</option>
+                <option value="browser">즉시 (브라우저, 실시간 자막; 음향이 Microsoft/Google로 감)</option>
+                <option value="whisper">비공개 (로컬 Whisper, 약 2–4초 느림)</option>
               </select>
             </label>
             </>)}
 
             <label>
-              Language you speak
+              말하는 언어
               <select value={settings.lang} onChange={(e) => update({ lang: e.target.value as Settings['lang'] })}>
-                <option value="ko-KR">한국어</option>
+                <option value="ko-KR">한국어 (대한민국)</option>
                 <option value="en-IN">English (India)</option>
                 <option value="en-GB">English (UK)</option>
                 <option value="en-US">English (US)</option>
@@ -2237,19 +2328,19 @@ export function UltronPage() {
             </label>
 
             <label>
-              Voice engine
+              음성 엔진
               <select value={settings.engine} onChange={(e) => update({ engine: e.target.value as Settings['engine'] })}>
-                <option value="ultron">Ultron (deep, metallic)</option>
-                <option value="browser">Instant (browser neural voices)</option>
-                <option value="kokoro">Kokoro (local, ~3 s per sentence)</option>
+                <option value="ultron">구름 자비스 (깊고 금속적인 목소리)</option>
+                <option value="browser">즉시 (브라우저 뉴럴 보이스)</option>
+                <option value="kokoro">Kokoro (로컬, 문장당 약 3초)</option>
               </select>
             </label>
 
             {settings.engine === 'browser' ? (
               <label>
-                Voice
+                목소리
                 <select value={settings.browserVoice} onChange={(e) => update({ browserVoice: e.target.value })}>
-                  <option value="">Auto (best British voice)</option>
+                  <option value="">자동 (한국어 목소리 우선)</option>
                   {voices
                     .filter((v) => /(en|ko)/i.test(v.lang))
                     .map((v) => (
@@ -2261,7 +2352,7 @@ export function UltronPage() {
               </label>
             ) : (
               <label>
-                Voice
+                목소리
                 <select value={settings.kokoroVoice} onChange={(e) => update({ kokoroVoice: e.target.value })}>
                   {KOKORO_VOICES.map(([id, name]) => (
                     <option key={id} value={id}>
@@ -2273,59 +2364,63 @@ export function UltronPage() {
             )}
 
             <label>
-              Speaking speed <output>{settings.rate.toFixed(2)}×</output>
+              말 속도 <output>{settings.rate.toFixed(2)}×</output>
               <input type="range" min="0.7" max="1.5" step="0.05" value={settings.rate} onChange={(e) => update({ rate: Number(e.target.value) })} />
             </label>
 
             <label>
-              Replies
+              답변 길이
               <select value={settings.replyStyle} onChange={(e) => update({ replyStyle: e.target.value as Settings['replyStyle'] })}>
-                <option value="short">Short and snappy</option>
-                <option value="detailed">Detailed</option>
+                <option value="short">짧고 간단하게</option>
+                <option value="detailed">자세하게</option>
               </select>
             </label>
 
             <label>
-              Ultron calls you
-              <input value={settings.callMe} onChange={(e) => update({ callMe: e.target.value })} placeholder="sir" />
+              부르는 호칭
+              <input value={settings.callMe} onChange={(e) => update({ callMe: e.target.value })} placeholder="예: 승룡" />
             </label>
 
             <label>
-              Created by (stays on this PC)
-              <input value={settings.creator} onChange={(e) => update({ creator: e.target.value })} placeholder="Your name" />
-            </label>
-
-            {!onPhone() && (<>
-            <label>
-              Pause before Ultron answers <output>{(settings.pauseMs / 1000).toFixed(1)} s</output>
-              <input type="range" min="800" max="3000" step="100" value={settings.pauseMs} onChange={(e) => update({ pauseMs: Number(e.target.value) })} />
+              만든 사람 (이 PC에만 저장)
+              <input value={settings.creator} onChange={(e) => update({ creator: e.target.value })} placeholder="이름" />
             </label>
 
             <label className="jv-check">
               <input type="checkbox" checked={settings.bargeIn} onChange={(e) => update({ bargeIn: e.target.checked })} />
-              Interrupt Ultron by talking over it (best with headphones)
+              끼어들기 (AI가 말하는 중에 말하면 즉시 멈추고 새 말을 받기 · 이어폰 권장)
+            </label>
+            <label className="jv-check">
+              <input type="checkbox" checked={settings.fullDuplex} onChange={(e) => update({ fullDuplex: e.target.checked })} />
+              풀듀플렉스 (AI가 생각·발화하는 동안에도 듣기 유지 · 부분 인식으로 바로 끊기)
+            </label>
+
+            {!onPhone() && (<>
+            <label>
+              답하기 전 멈춤 <output>{(settings.pauseMs / 1000).toFixed(1)}초</output>
+              <input type="range" min="800" max="3000" step="100" value={settings.pauseMs} onChange={(e) => update({ pauseMs: Number(e.target.value) })} />
             </label>
 
             <label>
-              Mic sensitivity <output>{['Noisy room', 'Low', 'Normal', 'High', 'Quiet room'][settings.sensitivity - 1]}</output>
+              마이크 민감도 <output>{['시끄러운 방', '낮음', '보통', '높음', '조용한 방'][settings.sensitivity - 1]}</output>
               <input type="range" min="1" max="5" step="1" value={settings.sensitivity} onChange={(e) => update({ sensitivity: Number(e.target.value) })} />
             </label>
             </>)}
 
             <label className="jv-check">
               <input type="checkbox" checked={!!settings.autoListen} onChange={(e) => toggleHandsFree(e.target.checked)} />
-              Hands-free (start listening automatically without pressing Space)
+              핸즈프리 (누르지 않아도 자동으로 듣기 시작)
             </label>
             <label className="jv-check">
               <input type="checkbox" checked={settings.wakeWord} onChange={(e) => update({ wakeWord: e.target.checked })} />
-              Say “Ultron” to start (follow-ups within 30 s don’t need it)
+              “구름아”로 시작 (30초 안의 후속 질문은 깨우는 말 없이)
             </label>
 
             {!onPhone() && (<>
             <fieldset>
-              <legend>Your voice</legend>
+              <legend>내 목소리</legend>
               <button className="jv-reset" onClick={() => (setShowSettings(false), setTour(VOICE))}>
-                Record my voice
+                내 목소리 등록
               </button>
               <button
                 className="jv-reset"
@@ -2336,24 +2431,23 @@ export function UltronPage() {
                     .then(() => (setShowSettings(false), setTour(VOICE)));
                 }}
               >
-                Reset my voice and start fresh
+                내 목소리 지우고 새로 녹음
               </button>
             </fieldset>
             <fieldset>
-              <legend>Owner lock</legend>
+              <legend>소유자 잠금</legend>
               <label className="jv-check">
                 <input type="checkbox" checked={locked} onChange={(e) => toggleOwner(e.target.checked)} />
-                Lock this Ultron to me
+                이 구름 자비스를 내 것으로 잠그기
               </label>
               <p className="jv-hint">
-                On, only this window can change or restart Ultron. A copied build has no key, so it
-                can’t claim to be yours. Off, Ultron runs open for anyone.
+                켜면 이 창에서만 설정을 바꾸거나 다시 시작할 수 있습니다. 복사한 빌드는 키가 없어 내 것인 척할 수 없습니다. 끄면 누구나 쓸 수 있습니다.
               </p>
             </fieldset>
             </>)}
             {!onPhone() && (
             <fieldset>
-              <legend>Phone</legend>
+              <legend>휴대폰</legend>
               <button
                 className="jv-reset"
                 onClick={() =>
@@ -2362,40 +2456,40 @@ export function UltronPage() {
                     .then((d) => setPairing({ key: d.key, address: d.address }))
                 }
               >
-                Pair my phone
+                내 휴대폰 연결
               </button>
               {pairing && (
                 <p className="jv-hint jv-pair">
-                  {pairing.address && <><LinkQr address={pairing.address} pairKey={pairing.key} /><br />On the phone: Ultron, Settings, Scan the QR code. The phone also gets your AI keys (nothing else), so keep this code to yourself.<br /></>}
-                  PC address: {pairing.address ?? 'install Tailscale, sign in, then press Pair again'}
+                  {pairing.address && <><LinkQr address={pairing.address} pairKey={pairing.key} /><br />휴대폰에서: 구름 자비스 → 설정 → QR 코드 스캔. 휴대폰에는 AI 키만 복사됩니다(그 밖의 비밀은 안 감). 이 코드는 나만 보세요.<br /></>}
+                  PC 주소: {pairing.address ?? 'Tailscale을 설치·로그인한 뒤 다시 연결을 누르세요'}
                   <br />
-                  Pairing key: <code>{pairing.key}</code>
+                  연결 키: <code>{pairing.key}</code>
                   <br />
-                  Once, in a terminal on this PC: <code>tailscale serve --bg 8001</code>
+                  이 PC의 터미널에서 한 번: <code>tailscale serve --bg 8001</code>
                 </p>
               )}
               <button
                 className="jv-reset"
                 onClick={() => void fetch('/v1/ultron/phone', { method: 'DELETE', headers: authHeaders() }).then(() => setPairing(null))}
               >
-                Unpair all phones
+                연결된 휴대폰 모두 해제
               </button>
               <p className="jv-hint">
-                Unpairing blocks phones from this PC, but AI keys already copied stay on the phone. If a phone is lost, replace your AI keys.
+                해제하면 휴대폰이 이 PC에 못 들어오게 막습니다. 이미 복사된 AI 키는 휴대폰에 남으니, 잃어버린 휴대폰이면 키를 새로 만드세요.
               </p>
             </fieldset>
             )}
             <fieldset>
-              <legend>Supporter</legend>
+              <legend>후원</legend>
               {supporter ? (
                 <p className="jv-hint">
-                  ♥ Thank you, {supporter.who}. New features reach you first
-                  {supporter.exp < '2090' ? `, until ${supporter.exp}` : ''}.
+                  ♥ {supporter.who}님, 고마워요. 새 기능을 먼저 받아요
+                  {supporter.exp < '2090' ? ` (${supporter.exp}까지)` : ''}.
                 </p>
               ) : (
                 <>
                   <label>
-                    Supporter key
+                    후원 키
                     <input
                       value={supKey}
                       onChange={(e) => (setSupKey(e.target.value), setSupError(''))}
@@ -2404,25 +2498,25 @@ export function UltronPage() {
                     />
                   </label>
                   <button className="jv-reset" disabled={!supKey.trim()} onClick={() => void addKey()}>
-                    Add key
+                    키 추가
                   </button>
                   <p className="jv-hint">
                     {supError ||
-                      'Supporters get new features about six weeks before everyone else. Everything else stays free.'}
+                      '후원자는 새 기능을 다른 사람보다 약 6주 먼저 받고, 나머지는 모두 무료입니다.'}
                   </p>
                 </>
               )}
             </fieldset>
             {!onPhone() && (
             <button className="jv-reset" onClick={() => (setShowSettings(false), setTour(0))}>
-              Replay the setup tour
+              첫 설정 둘러보기 다시 보기
             </button>
             )}
             <button className="jv-reset" onClick={() => update(DEFAULTS)}>
-              Reset to defaults
+              기본값으로 되돌리기
             </button>
             <button className="jv-reset" onClick={() => (setShowSettings(false), setSupport(true))}>
-              Support Ultron ♥
+              구름 자비스 후원 ♥
             </button>
           </aside>
         </div>

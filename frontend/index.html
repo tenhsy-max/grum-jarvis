@@ -1,13 +1,13 @@
 <!DOCTYPE html>
-<html lang="en" translate="no">
+<html lang="ko" translate="no">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#070b11" />
-  <meta name="description" content="Ultron — on-device AI assistant" />
+  <meta name="description" content="구름 자비스 — 음성으로 대화하는 개인 AI 비서" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="icon" href="/favicon.ico" />
-  <title>Ultron</title>
+  <title>구름 자비스</title>
 </head>
 <body>
   <div id="root" class="notranslate" translate="no"></div>
@@ -17,7 +17,7 @@
       var root = document.getElementById('root');
       if (root.childNodes.length || !/Android/.test(navigator.userAgent)) return;
       root.style.cssText = 'padding:80px 24px;font:18px/1.5 sans-serif';
-      root.textContent = 'Ultron can\'t start here yet. Update "Android System WebView" and Chrome in the Play Store, then open Ultron again.';
+      root.textContent = '구름 자비스를 바로 띄울 수 없어요. Play 스토어에서 "Android System WebView"와 Chrome을 업데이트한 뒤 다시 열어 주세요.';
     }, 10000);
   </script>
   <script type="module" src="/src/main.tsx"></script>

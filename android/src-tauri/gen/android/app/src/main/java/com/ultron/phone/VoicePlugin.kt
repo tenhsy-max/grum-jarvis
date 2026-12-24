@@ -19,6 +19,7 @@ import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.Permission
 import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
@@ -34,12 +35,17 @@ import java.util.concurrent.ConcurrentHashMap
 @InvokeArg
 class ListenArgs {
     var lang: String = "en-US"
+    // full-duplex: partial words while the user is still speaking (barge-in before the sentence ends)
+    var onPartial: Channel? = null
 }
 
 @InvokeArg
 class SpeakArgs {
     var text: String = ""
     var lang: String = "en-US"
+    // voice attributes from Settings (persona/tone → rate, pitch)
+    var rate: Float = 1.0f
+    var pitch: Float = 1.0f
 }
 
 @InvokeArg
@@ -107,7 +113,7 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
                 answer(pending, "") // a newer listen replaces it
             }
             pending = invoke
-            begin(invoke, args.lang)
+            begin(invoke, args.lang, args.onPartial)
         }
     }
 
@@ -129,7 +135,7 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
 
     // One recognizer, reused. Destroying and re-binding it for every sentence makes some
     // phones' recognition service drop the connection: error 11, ERROR_SERVER_DISCONNECTED.
-    private fun begin(invoke: Invoke, lang: String) {
+    private fun begin(invoke: Invoke, lang: String, onPartial: Channel? = null) {
         if (pending !== invoke) return // stopped or replaced while waiting to retry
         val r = recognizer ?: SpeechRecognizer.createSpeechRecognizer(activity).also { recognizer = it }
         r.setRecognitionListener(object : RecognitionListener {
@@ -150,7 +156,7 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
                         recognizer?.destroy()
                         recognizer = null
                         if (++disconnects <= 3) {
-                            Handler(Looper.getMainLooper()).postDelayed({ begin(invoke, lang) }, 1_000L * disconnects)
+                            Handler(Looper.getMainLooper()).postDelayed({ begin(invoke, lang, onPartial) }, 1_000L * disconnects)
                         } else {
                             disconnects = 0
                             fail(invoke, error)
@@ -164,13 +170,19 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
-            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onPartialResults(partialResults: Bundle?) {
+                // Full duplex: pass the words along as they arrive, without finishing this listen.
+                // The HUD decides whether it is the user talking over the voice or its own echo.
+                if (onPartial == null || pending !== invoke) return
+                val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
+                if (text.isNotEmpty()) onPartial.send(JSObject().apply { put("text", text) })
+            }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
         r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, onPartial != null)
         })
     }
 
@@ -183,9 +195,21 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         t.language = Locale.forLanguageTag(args.lang)
+        // Voice attributes from Settings: clamp to what Android TTS accepts.
+        t.setSpeechRate(args.rate.coerceIn(0.5f, 2.0f))
+        t.setPitch(args.pitch.coerceIn(0.5f, 2.0f))
         val id = UUID.randomUUID().toString()
         speaking[id] = invoke
         t.speak(args.text, TextToSpeech.QUEUE_ADD, null, id)
+    }
+
+    /** Stop the voice only (barge-in): the recognizer keeps listening to the new sentence. */
+    @Command
+    fun hush(invoke: Invoke) {
+        tts?.stop()
+        speaking.values.forEach { it.resolve() }
+        speaking.clear()
+        invoke.resolve()
     }
 
     @Command

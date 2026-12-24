@@ -1,0 +1,14 @@
+{
+  "code": "ko",
+  "name": "한국어",
+  "script": "[\\uAC00-\\uD7A3]",
+  "tts_voice": "ko-KR-HyunsuMultilingualNeural",
+  "yes": "응|네|예|그래|좋아|해|해줘|맞아|그래줘|오케이|ㅇㅇ",
+  "yes_and": "응|네|그래|좋아",
+  "no": "아니|아니야|안돼|취소|그만|하지\\s*마",
+  "remember": "기억해|잊지\\s*마|메모해",
+  "forget": "잊어|지워",
+  "remind": "알려줘|리마인드|깨워줘|알람",
+  "latin_words": [],
+  "checked_by": "PENDING OWNER REVIEW — machine draft for Grum Jarvis; needs 승룡님 (native Korean speaker) review before use"
+}

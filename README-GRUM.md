@@ -1,0 +1,110 @@
+# 구름 자비스 (Grum Jarvis) — Phase 1 안내
+
+`codeWithNitish01/OpenUltron` @ `ccca2bf` (Apache-2.0)를 포크해 만든 **로컬 전용·한국어 우선** Windows 비서입니다.
+변경 목록은 `CHANGES-grum-jarvis.md`, 라이선스 원문은 `LICENSE`, 원 저작자 표시는 `NOTICE`에 있습니다.
+
+## 무엇이 바뀌었나 (Phase 1)
+
+| 항목 | 내용 |
+|---|---|
+| NVIDIA 404 제거 | 키 없는 NVIDIA NIM은 `health()`가 **False**(공개 `/v1/models` 200을 건강으로 보지 않음). `get_engine()`은 로컬 기본(`ollama`)이 죽어도 **클라우드로 조용히 넘어가지 않고** `None`(서버 종료)을 돌려줍니다. `NIM_HOST`가 없으면 NIM 자체를 프로브하지 않습니다. |
+| 기본 모델 | `qwen3.5:2b/4b` 기본값 → **`gemma3:1b`** (약 0.8 GB, CPU에서 빠름, **텍스트 전용**). 화면 읽기는 `ULTRON_VISION_MODEL`을 직접 지정하기 전까지 꺼짐. |
+| 한국어 기본 | HUD 언어 `ko-KR` 기본, 새 언어 팩 `src/ultron/languages/ko.json`(문구 검수 대기 표시), Whisper 다국어 `tiny`/`base` + `language=ko`, Edge TTS 기본 `ko-KR-HyunsuMultilingualNeural`. |
+| 평문 비밀 제거 | 첫 설정은 클라우드 키·Gmail 앱 비밀번호·텔레그램 토큰·캘린더 ICS를 묻지도 저장하지도 않습니다. 설정 파일은 `~/.openjarvis/jarvis.env`(비밀로 보이는 이름은 읽기·쓰기 거부). Gmail/캘린더 툴 기본 꺼짐. |
+| 유료·클라우드 차단 | `ALLOW_PAID=false`, `ULTRON_ALLOW_CLOUD=0` 기본. 유료 제공자(OpenAI·Claude·DeepSeek·GLM 등)와 클라우드 뇌는 명시적으로 켤 때만 동작. |
+| 라이선스 | `LICENSE` 원문 유지, `NOTICE` 머리에 포크·변경 요약, `CHANGES-grum-jarvis.md`에 수정 파일 목록. |
+
+## 안전 기본값 (환경 변수)
+
+| 변수 | 기본 | 뜻 |
+|---|---|---|
+| `ALLOW_PAID` | `false` | `true`일 때만 유료 제공자(OpenAI·Claude·DeepSeek·GLM·Atlas·MiniMax) 호출 |
+| `ULTRON_ALLOW_CLOUD` | `0` | `1`일 때만 뇌가 클라우드/OmniRoute를 시도 (아니면 로컬 Ollama만) |
+| `ULTRON_ALLOW_KEY_FILE` | `0` | `1`일 때만 옛 평문 `cloud-keys.env` 읽기 (비밀 줄 포함) |
+| `ULTRON_ENABLE_GMAIL` | `0` | `1`일 때만 Gmail 툴과 `GMAIL_APP_PASSWORD` 사용 |
+| `ULTRON_ENABLE_GOOGLE` | `0` | `1`일 때만 캘린더 ICS 사용 |
+| `ULTRON_DISABLE_PILOT` | `1` (jarvis.env에 기록) | 데스크톱 자동조작 Pilot은 끄는 것을 기본으로 기록 |
+| `OMNIROUTE_LOCAL_FALLBACK` | `gemma3:1b` | 로컬 답변 모델 |
+| `ULTRON_STT_LANGUAGE` | `ko` | 데스크톱 Whisper 언어 |
+| `ULTRON_VISION_MODEL` | (빈 값) | 화면 읽기 모델. gemma3:1b는 이미지를 못 읽으므로 비워 둠 |
+| `ULTRON_VOICE` | `ko-KR-HyunsuMultilingualNeural` | Edge TTS 목소리 |
+
+설정 파일 `~/.openjarvis/jarvis.env`에는 **비밀 아닌 값만** 들어갑니다(키·토큰·비밀번호 이름은 거부).
+
+## Windows 노트북에 적용하기
+
+이 작업 환경에서는 푸시하지 않았습니다. 아래는 노트북에서의 적용 절차입니다.
+
+### 1) 저장소 준비 (`@tenhsy-max/grum-jarvis`)
+
+```powershell
+cd $HOME
+git clone https://github.com/tenhsy-max/grum-jarvis.git grum-jarvis   # 아직 비어 있으면 아래처럼 원격 추가
+cd grum-jarvis
+# 이미 다른 폴더에서 작업했다면:
+# git remote add origin https://github.com/tenhsy-max/grum-jarvis.git
+# git remote add upstream https://github.com/codeWithNitish01/OpenUltron.git
+
+# 이번 작업 결과(패치)를 받아 적용하는 경우:
+git clone https://github.com/codeWithNitish01/OpenUltron.git grum-jarvis
+cd grum-jarvis
+git checkout -b feat/grum-jarvis-phase1
+git apply ..\grum-jarvis-phase1.patch
+git remote add origin https://github.com/tenhsy-max/grum-jarvis.git
+git remote add upstream https://github.com/codeWithNitish01/OpenUltron.git
+git push -u origin feat/grum-jarvis-phase1
+```
+
+### 2) Ollama와 모델
+
+```powershell
+# Ollama 설치: https://ollama.com/download
+ollama serve
+ollama pull gemma3:1b
+ollama list          # gemma3:1b 확인
+```
+
+> gemma3:1b는 Google의 Gemma 약관(Terms of Use)을 따릅니다.
+
+### 3) 의존성 설치·실행
+
+```powershell
+cd $HOME\grum-jarvis
+uv sync --extra desktop --extra voice --extra ultron-desktop --extra browser
+cd frontend; npx -y npm@11.19.0 install; cd ..
+uv run ultron serve --port 8011
+# 정상: Ollama가 떠 있으면 로컬 엔진으로 시작. Ollama가 꺼져 있으면
+# "No inference engine available ... 로컬 엔진(Ollama)을 켜세요"로 즉시 종료 (NVIDIA로 안 감)
+```
+
+HUD(또는 `Start Ultron.cmd`)를 켜고 Settings에서 **Brain = 로컬 (gemma3:1b)**, **Language = 한국어**인지 확인합니다.
+첫 설정은 `uv run ultron ...` 또는 `Start Ultron.cmd --setup`에서 진행되며 `%USERPROFILE%\.openjarvis\jarvis.env`를 만듭니다.
+
+### 4) 기존 노트북의 평문 비밀 정리 (1회, 원본 백업 후)
+
+```powershell
+$c="$HOME\.openjarvis"
+Get-Content "$c\cloud-keys.env" | Select-String -Pattern "KEY=|PASSWORD|TOKEN|ICS"   # 무엇이 평문인지 확인
+Copy-Item "$c\cloud-keys.env" "$c\cloud-keys.env.bak-$(Get-Date -Format yyyyMMddHHmm)"
+$keep='^(OLLAMA_HOST|OMNIROUTE_LOCAL_FALLBACK|ULTRON_VISION_MODEL|ULTRON_STT_LANGUAGE|ULTRON_REPLY_LANGUAGE|ULTRON_VOICE|ULTRON_ALLOW_CLOUD|ALLOW_PAID|PC|PC_MODEL|ULTRON_DISABLE_PILOT|ULTRON_CREATOR|ULTRON_HOME_CITY|#)'
+(Get-Content "$c\cloud-keys.env") | Where-Object { $_ -match $keep -or $_ -match '^\s*#' } | Set-Content "$c\jarvis.env"
+Remove-Item "$c\cloud-keys.env","$c\credentials.toml","$c\phone.key" -ErrorAction SilentlyContinue
+Select-String -Path "$c\jarvis.env" -Pattern 'KEY=|PASSWORD|TOKEN'   # 0줄이어야 함
+```
+
+### 5) 확인 명령
+
+```powershell
+# 단위 테스트
+uv run pytest -q tests/test_language_packs.py tests/test_desktop_language.py tests/engine/test_nim.py tests/engine/test_discovery.py tests/test_grum_jarvis_gates.py tests/test_first_run.py tests/core/test_recommend_model.py tests/test_launcher.py
+
+# 404 회귀: 서버 엔진이 ollama/gemma3:1b인지
+uv run ultron doctor
+Invoke-RestMethod http://127.0.0.1:8000/v1/chat/completions -Method Post -ContentType 'application/json' `
+  -Body '{"model":"gemma3:1b","messages":[{"role":"user","content":"한 문장으로 인사해"}],"stream":false}' | ConvertTo-Json -Depth 5
+```
+
+## 다음 단계 (Phase 2·3, 이번 범위 밖)
+
+- Phase 2: clover `grum-worker` `PC=1` 브리지와 루프백 `/v1/grum/pc` 연동.
+- Phase 3: Pilot 안전 화이트리스트(셸 앱 차단, 보호 창 가드, 한국어 위험 단어 확인).

@@ -1,7 +1,9 @@
 /**
  * 구름 자비스 업데이트 확인 — 공개 저장소 tenhsy-max/grum-jarvis 를 실제로 확인한다.
  *
- * 1) releases/latest 에 릴리스가 있으면 그 태그를 앱 버전(VITE_APP_VERSION)과 비교.
+ * 1) releases/latest 에 릴리스가 있으면 그 태그를 앱 버전(VITE_APP_VERSION)과 빌드 번호(VITE_APP_BUILD)로 비교.
+ *    - Android APK 릴리스 태그는 "v1.0.4-b12" 처럼 버전 + 빌드 번호 모양이다.
+ *    - 같은 버전이면 빌드 번호를 비교하고(최우선), 같은 커밋(target_commitish == VITE_APP_COMMIT)이면 최신으로 본다.
  * 2) 릴리스가 없으면 android-apk.yml 워크플로의 최근 성공 빌드(head_sha·날짜·html_url)를 읽어
  *    이 앱을 빌드한 커밋(VITE_APP_COMMIT)과 비교한다.
  * 3) API 실패·오프라인·레이트리밋은 앱을 죽이지 않고 한글 안내만 돌려준다 (자동 팝업 없음).
@@ -28,7 +30,11 @@ export function isAllowedApkUrl(url: unknown): url is string {
   return typeof url === 'string' && APK_URL_RE.test(url.trim());
 }
 
-export type BuildInfo = { version: string; commit: string };
+export type BuildInfo = { version: string; commit: string; build: string };
+
+/** 이 앱을 빌드한 CI 실행 번호(GITHUB_RUN_NUMBER). 로컬 빌드·빌드 번호가 없던 옛 APK 는 '' */
+export const CURRENT_BUILD = String(import.meta.env.VITE_APP_BUILD ?? '').trim();
+
 export type LatestBuild = {
   source: 'release' | 'workflow';
   version: string; // 릴리스 태그 또는 "빌드 #번호"
@@ -42,13 +48,14 @@ export type UpdateResult =
   | { ok: true; available: boolean; unknown?: boolean; current: BuildInfo; latest: LatestBuild }
   | { ok: false; current: BuildInfo; message: string };
 
-type EnvLike = { VITE_APP_VERSION?: string; VITE_APP_COMMIT?: string };
+type EnvLike = { VITE_APP_VERSION?: string; VITE_APP_COMMIT?: string; VITE_APP_BUILD?: string };
 
 /** 이 앱의 빌드 정보. VITE_ 값이 없으면 기본값으로 안전하게 동작한다. */
 export function currentBuild(env: EnvLike = (import.meta.env ?? {}) as EnvLike): BuildInfo {
   const version = String(env.VITE_APP_VERSION ?? '').trim() || '1.0.4';
   const commit = String(env.VITE_APP_COMMIT ?? '').trim();
-  return { version, commit };
+  const build = String(env.VITE_APP_BUILD ?? '').trim();
+  return { version, commit, build };
 }
 
 /** '1.0.10' > '1.0.9'. 숫자 부분만 비교하고 그 밖의 글자는 무시한다. */
@@ -61,6 +68,40 @@ export function compareVersions(a: string, b: string): number {
     const y = pb[i] ?? 0;
     if (x !== y) return x > y ? 1 : -1;
   }
+  return 0;
+}
+
+/** 'v1.0.4-b12' / '1.0.4-b12' → base '1.0.4', build 12. 빌드 번호가 없으면 build null. */
+export function parseVersionTag(tag: string): { base: string; build: number | null } {
+  const t = String(tag ?? '').trim().replace(/^v/i, '');
+  const m = /^(\d+(?:\.\d+)*)(?:[\s._-]*b(?:uild)?[\s._-]?(\d+))?$/i.exec(t);
+  if (!m) return { base: t, build: null };
+  return { base: m[1], build: m[2] !== undefined ? Number(m[2]) : null };
+}
+
+function toBuildNumber(v: string): number | null {
+  const s = String(v ?? '').trim().replace(/^#/, '');
+  if (!s) return null;
+  const n = Number(s);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+/**
+ * 릴리스 태그와 지금 앱을 비교한다. > 0 이면 새 버전, 0 이면 같은 버전(최신).
+ * 1) 기본 버전을 숫자로 비교한다 (1.0.5 > 1.0.4).
+ * 2) 기본 버전이 같으면 빌드 번호를 비교한다 (v1.0.4-b13 > 1.0.4 + 빌드 12 → >0).
+ * 3) 지금 앱에 빌드 번호가 없으면(빌드 번호를 넣기 전 옛 APK·로컬 빌드) 0 으로 보고,
+ *    빌드 번호가 붙은 릴리스(v1.0.4-b12)는 새 버전으로 안내한다.
+ *    릴리스에 빌드 번호가 없으면 빌드 번호 비교는 하지 않는다(v1.0.4 vs 빌드 12 → 0).
+ */
+export function compareReleaseVersion(latestVersion: string, current: BuildInfo): number {
+  const l = parseVersionTag(latestVersion);
+  const c = parseVersionTag(current.version);
+  const base = compareVersions(l.base, c.base);
+  if (base !== 0) return base;
+  const currentBuildNo = c.build ?? toBuildNumber(current.build) ?? 0;
+  const latestBuildNo = l.build ?? 0;
+  if (latestBuildNo !== currentBuildNo) return latestBuildNo > currentBuildNo ? 1 : -1;
   return 0;
 }
 
@@ -133,7 +174,11 @@ export async function checkForUpdate(opts: CheckOptions = {}): Promise<UpdateRes
         };
         const apkUrl = findApkAsset(rel);
         if (apkUrl) latest.apkUrl = apkUrl;
-        return { ok: true, available: compareVersions(latest.version, current.version) > 0, current, latest };
+        // 빌드 번호 비교가 최우선: v1.0.4-b12 vs 1.0.4 + 빌드 12 → 0(최신), b13 → 새 버전.
+        // 같은 커밋에서 만든 빌드(target_commitish == 이 앱의 커밋)도 최신으로 본다.
+        const newer = compareReleaseVersion(latest.version, current) > 0;
+        const same = sameCommit(latest.commit, current.commit);
+        return { ok: true, available: newer && !same, current, latest };
       }
     }
 
@@ -172,11 +217,12 @@ export function updateStatusText(r: UpdateResult): string {
   if (!r.ok) return r.message;
   const when = kstDate(r.latest.date);
   const tail = when ? ` · ${when}` : '';
-  if (r.available) return `새 버전이 있어요: ${r.latest.version}${tail}`;
+  const label = versionLabel(r.latest.version);
+  if (r.available) return `새 버전이 있어요: ${label}${tail}`;
   if (r.unknown) {
-    return `최신 빌드는 ${r.latest.version}${tail}이에요. 지금 설치된 앱은 빌드 정보가 없어 새 것인지 비교할 수 없어요. 다운로드 페이지에서 확인해 주세요.`;
+    return `최신 빌드는 ${label}${tail}이에요. 지금 설치된 앱은 빌드 정보가 없어 새 것인지 비교할 수 없어요. 다운로드 페이지에서 확인해 주세요.`;
   }
-  return `지금 최신이에요 (${r.latest.version}${tail}).`;
+  return `지금 최신 버전이에요 (${label}${tail}).`;
 }
 
 /** 새 버전에 인앱 업데이트(릴리스 .apk 자산)를 쓸 수 있는가. */
@@ -244,9 +290,23 @@ export async function installApkUpdate(apkUrl: string, opts: InstallOptions = {}
   }
 }
 
-/** 현재 버전 표시: "v1.0.4 · a1b2c3d" */
+/** 릴리스 태그·버전 표시: '1.0.4-b12' → "v1.0.4 · 빌드 12", '1.0.6' → "v1.0.6", '빌드 #12' → 그대로. */
+export function versionLabel(version: string): string {
+  const v = String(version ?? '').trim();
+  const { base, build } = parseVersionTag(v);
+  if (build !== null) return `v${base} · 빌드 ${build}`;
+  if (/^\d+(?:\.\d+)*$/.test(v)) return `v${v}`;
+  return v;
+}
+
+/** 현재 버전 표시: "v1.0.4 (빌드 12) · a1b2c3d" — 빌드 번호·커밋이 없으면 그 부분을 뺀다. */
 export function currentVersionLabel(b: BuildInfo = currentBuild()): string {
-  return b.commit ? `v${b.version} · ${b.commit.slice(0, 7)}` : `v${b.version}`;
+  const parsed = parseVersionTag(b.version);
+  const base = `v${parsed.base}`;
+  const buildNo = parsed.build ?? toBuildNumber(b.build);
+  const buildPart = buildNo !== null ? ` (빌드 ${buildNo})` : '';
+  const commitPart = b.commit ? ` · ${b.commit.slice(0, 7)}` : '';
+  return `${base}${buildPart}${commitPart}`;
 }
 
 /** 다운로드 페이지(구름 자비스 공개 저장소)를 브라우저로 연다. 다른 주소는 무시한다. */

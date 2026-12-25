@@ -5,8 +5,9 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-// 구름 자비스 업데이트 확인(lib/appUpdate.ts)이 이 앱의 빌드를 알아보게: tauri.conf.json 버전 + CI 커밋(GITHUB_SHA).
-// Android APK 워크플로는 GITHUB_SHA 를 스스로 넣어 주고, 로컬 빌드에서는 VITE_APP_VERSION / VITE_APP_COMMIT 로 넣는다.
+// 구름 자비스 업데이트 확인(lib/appUpdate.ts)이 이 앱의 빌드를 알아보게: tauri.conf.json 버전 + CI 커밋(GITHUB_SHA) + CI 빌드 번호(GITHUB_RUN_NUMBER).
+// Android APK 워크플로는 GITHUB_SHA·GITHUB_RUN_NUMBER 를 스스로 넣어 주고, 로컬 빌드에서는 VITE_APP_VERSION / VITE_APP_COMMIT / VITE_APP_BUILD 로 넣는다.
+// 릴리스 태그가 v1.0.4-b12 처럼 빌드 번호를 붙이므로, 앱도 자기 빌드 번호를 알아야 같은 릴리스를 '최신'으로 판정한다.
 function appVersion(): string {
   if (process.env.VITE_APP_VERSION) return process.env.VITE_APP_VERSION;
   try {
@@ -18,6 +19,7 @@ function appVersion(): string {
   return '1.0.4';
 }
 const appCommit = process.env.VITE_APP_COMMIT || process.env.GITHUB_SHA || '';
+const appBuild = process.env.VITE_APP_BUILD || process.env.GITHUB_RUN_NUMBER || '';
 
 // VITE_SUPABASE_ANON_KEY is intentionally NOT required here: a missing key
 // disables the savings leaderboard at runtime (see src/lib/supabase.ts) rather
@@ -39,6 +41,7 @@ export default defineConfig({
     ),
     'import.meta.env.VITE_APP_VERSION': JSON.stringify(appVersion()),
     'import.meta.env.VITE_APP_COMMIT': JSON.stringify(appCommit),
+    'import.meta.env.VITE_APP_BUILD': JSON.stringify(appBuild),
   },
   resolve: {
     alias: {

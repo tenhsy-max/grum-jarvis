@@ -30,6 +30,13 @@ class OpenUrlArgs {
     var url: String = ""
 }
 
+@InvokeArg
+class CloverSyncArgs {
+    var url: String = ""
+    var key: String = ""
+    var model: String = ""
+}
+
 /**
  * 화면 분석: 다른 앱(문제집·PDF·웹·설정)에 보이는 화면을 MediaProjection으로 한 장 찍어
  * "data:image/jpeg;base64,..." 로 돌려준다. 키는 쓰지 않는다.
@@ -38,7 +45,9 @@ class OpenUrlArgs {
  *  - request: 시스템 "화면 공유" 동의 창 → 결과(granted)를 돌려준다 (ActivityCallback).
  *  - capture: 동의를 한 번만 써서 한 장 찍는다. 동의가 없으면 앱을 죽이지 않고 한글 안내만 돌려준다.
  *  - recapture: 앱을 뒤로 보낸 뒤 그 아래 다른 앱 화면을 찍어 돌아온다 (앱 안 '새 화면 찍기').
- *  - take: 오브 메뉴에서 찍고 앱이 열리면 그 결과를 한 번 꺼내 간다.
+ *  - take: 오브 메뉴·'새 화면 찍기'로 찍은 결과와 '앱에서 크게'로 넘긴 실시간 풀이 답(live)을 한 번 꺼내 간다.
+ *  - cloverSync / cloverStatus: 오브의 실시간 풀이(LiveScreenOverlay)가 쓰는 구름(clover) 연결을
+ *    앱 설정에서 받아 LiveCloverStore(앱 내부 전용·열쇠는 Keystore 암호문)에 보관한다. 열쇠 값은 절대 돌려주지 않는다.
  *  - open: 구름 자비스 공개 저장소(다운로드 페이지) 주소만 브라우저로 연다.
  *
  * Android 14+는 동의(resultCode/data)를 매번 새로 받아야 하고, 캡처 전에
@@ -192,7 +201,47 @@ class ScreenCapturePlugin(private val activity: Activity) : Plugin(activity) {
             }
         }
         if (MainActivity.takePendingSolve()) out.put("solve", true)
+        if (MainActivity.takePendingLive()) {
+            val share = LiveRelay.pending
+            LiveRelay.pending = null
+            if (share != null) {
+                val o = JSObject()
+                o.put("mode", share.mode)
+                o.put("question", share.question)
+                o.put("answer", share.answer)
+                if (!share.image.isNullOrEmpty()) o.put("image", share.image)
+                out.put("live", o)
+            }
+        }
         invoke.resolve(out)
+    }
+
+    /** 앱 설정의 구름 연결(주소·열쇠·모델)을 네이티브 실시간 풀이에 넘긴다. 열쇠는 돌려주지 않는다. */
+    @Command
+    fun cloverSync(invoke: Invoke) {
+        val a = invoke.parseArgs(CloverSyncArgs::class.java)
+        val ok = LiveCloverStore.save(activity, a.url, a.key, a.model)
+        invoke.resolve(
+            JSObject().apply {
+                put("ok", ok)
+                put("hasKey", LiveCloverStore.hasKey(activity))
+                put("base", LiveCloverStore.base(activity))
+                put("model", LiveCloverStore.model(activity))
+            },
+        )
+    }
+
+    /** 저장된 상태만 알려 준다 (열쇠 값 없이 hasKey 만). */
+    @Command
+    fun cloverStatus(invoke: Invoke) {
+        invoke.resolve(
+            JSObject().apply {
+                put("configured", LiveCloverStore.load(activity) != null)
+                put("hasKey", LiveCloverStore.hasKey(activity))
+                put("base", LiveCloverStore.base(activity))
+                put("model", LiveCloverStore.model(activity))
+            },
+        )
     }
 
     /** 업데이트 다운로드 페이지 등, 구름 자비스 공개 저장소 주소만 연다. */

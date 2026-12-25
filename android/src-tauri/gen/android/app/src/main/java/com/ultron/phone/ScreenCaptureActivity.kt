@@ -12,18 +12,23 @@ import android.widget.Toast
  * 동의 창의 결과는 Activity만 받을 수 있다. 화면에는 아무것도 그리지 않고
  * (별도 taskAffinity라 구름 자비스 화면을 앞으로 끌어오지 않는다) 동의 → ScreenCaptureService 캡처만 한다.
  *
- * - 오브 메뉴 '화면 설명': background=false → 찍은 결과를 들고 구름 자비스를 연다(EXTRA_SCREEN).
  * - 앱 안 '새 화면 찍기': background=true → 앱이 뒤로 간 상태에서 아래 앱을 찍고 구름 자비스로 돌아온다.
+ * - 오브 '화면 풀이/화면 설명'(v5, live=true): **앱으로 넘어가지 않고** 찍은 결과를
+ *   OrbOverlayService.deliverLive 로 넘겨 지금 화면 위 말풍선에서 바로 풀게 한다.
  * 결과는 ScreenCaptureRelay.result 에 남고, JS는 plugin:ultronscreen|take 로 꺼내 간다.
  */
 class ScreenCaptureActivity : Activity() {
 
     private var background = false
+    private var live = false
+    private var mode = LiveSolve.MODE_EXPLAIN
     private var delivering = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         background = intent?.getBooleanExtra(EXTRA_BACKGROUND, false) == true
+        live = intent?.getBooleanExtra(EXTRA_LIVE, false) == true
+        mode = intent?.getStringExtra(EXTRA_MODE) ?: LiveSolve.MODE_EXPLAIN
         if (savedInstanceState != null) {
             // 화면 회전 등으로 다시 만들어지면 동의를 처음부터 다시 받는다.
             finish()
@@ -69,6 +74,14 @@ class ScreenCaptureActivity : Activity() {
         val ended = ScreenCaptureRelay.onCaptureEnded
         ScreenCaptureRelay.onCaptureEnded = null
         runCatching { ended?.invoke() }
+        if (live) {
+            // 실시간 풀이: 구름 자비스 앱을 열지 않고, 보고 있던 화면 위 말풍선으로 결과를 넘긴다.
+            OrbOverlayService.deliverLive(r, mode)
+            finish()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+            return
+        }
         if (background || r.ok) {
             // 구름 자비스로 돌아가 결과를 보여 준다. JS가 plugin:ultronscreen|take 로 꺼내 간다.
             MainActivity.askScreen()
@@ -90,13 +103,25 @@ class ScreenCaptureActivity : Activity() {
 
     companion object {
         const val EXTRA_BACKGROUND = "grum_screen_background"
+        /** v5 실시간 풀이: 앱으로 넘어가지 않고 오브 말풍선으로 결과를 돌려준다. */
+        const val EXTRA_LIVE = "grum_screen_live"
+        const val EXTRA_MODE = "grum_screen_mode"
         private const val REQ_CONSENT = 4701
 
         /** 오브 메뉴·앱 안 버튼에서 투명 동의 창을 연다. */
-        fun start(context: Context, background: Boolean = false, maxSide: Int = ScreenCaptureRelay.maxSide, quality: Int = ScreenCaptureRelay.quality) {
+        fun start(
+            context: Context,
+            background: Boolean = false,
+            live: Boolean = false,
+            mode: String = LiveSolve.MODE_EXPLAIN,
+            maxSide: Int = ScreenCaptureRelay.maxSide,
+            quality: Int = ScreenCaptureRelay.quality,
+        ) {
             val i = Intent(context, ScreenCaptureActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
                 putExtra(EXTRA_BACKGROUND, background)
+                putExtra(EXTRA_LIVE, live)
+                putExtra(EXTRA_MODE, mode)
                 putExtra(ScreenCaptureService.EXTRA_MAX_SIDE, maxSide)
                 putExtra(ScreenCaptureService.EXTRA_QUALITY, quality)
             }

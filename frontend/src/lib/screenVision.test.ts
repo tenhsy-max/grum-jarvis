@@ -192,5 +192,19 @@ describe('plugin bridge (plugin:ultronscreen)', () => {
     expect(await takeScreenLaunch(call({ take: { error: '화면 공유를 허용하지 않았어요.' } }))).toMatchObject({
       error: '화면 공유를 허용하지 않았어요.',
     });
+    // v5 실시간 풀이: 오브 말풍선의 '앱에서 크게'가 넘긴 답(mode·question·answer·image)
+    expect(await takeScreenLaunch(call({ take: { live: { mode: 'solve', question: '', answer: '최종 답: 42', image: JPEG } } }))).toMatchObject({
+      live: { mode: 'solve', question: '', answer: '최종 답: 42', image: JPEG },
+    });
+    expect(await takeScreenLaunch(call({ take: { live: { mode: 'explain', answer: '계산기예요' } } }))).toEqual({
+      image: undefined,
+      width: undefined,
+      height: undefined,
+      bytes: undefined,
+      error: undefined,
+      solve: false,
+      live: { mode: 'explain', question: '', answer: '계산기예요', image: undefined },
+    });
+    expect(await takeScreenLaunch(call({ take: { live: { mode: 'solve' } } }))).toBeNull();
   });
 });

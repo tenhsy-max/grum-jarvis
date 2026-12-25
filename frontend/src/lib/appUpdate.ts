@@ -8,7 +8,7 @@
  *
  * 공개 GitHub API만 읽는다: 키·토큰 없음, 유료 API 없음.
  */
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { isTauri } from './api';
 
 export const GRUM_REPO = 'tenhsy-max/grum-jarvis';
@@ -17,6 +17,17 @@ export const GRUM_APK_WORKFLOW = 'android-apk.yml';
 export const DOWNLOAD_PAGE = `https://github.com/${GRUM_REPO}/actions/workflows/${GRUM_APK_WORKFLOW}`;
 export const RELEASES_PAGE = `https://github.com/${GRUM_REPO}/releases`;
 
+/**
+ * 원탭 인앱 업데이트(v5): 공개 릴리스에 첨부된 .apk 자산 주소만 허용한다.
+ * https://github.com/tenhsy-max/grum-jarvis/releases/download/<태그>/<파일>.apk
+ * 이 형식이 아니면 앱 안에서 내려받지 않고 다운로드 페이지로 넘어간다.
+ */
+export const APK_URL_RE = /^https:\/\/github\.com\/tenhsy-max\/grum-jarvis\/releases\/download\/[^/?#]+\/[^/?#]+\.[Aa][Pp][Kk]$/;
+
+export function isAllowedApkUrl(url: unknown): url is string {
+  return typeof url === 'string' && APK_URL_RE.test(url.trim());
+}
+
 export type BuildInfo = { version: string; commit: string };
 export type LatestBuild = {
   source: 'release' | 'workflow';
@@ -24,6 +35,7 @@ export type LatestBuild = {
   commit: string; // 커밋 SHA (모르면 '')
   date: string; // ISO 시각
   url: string; // 사람이 열 페이지
+  apkUrl?: string; // 릴리스에 첨부된 .apk 자산 주소 — 있으면 [지금 업데이트]로 인앱 설치
 };
 
 export type UpdateResult =
@@ -77,6 +89,21 @@ function rateMessage(r: Response): string {
   return 'GitHub가 지금 확인을 받지 않았어요. 잠시 뒤에 다시 해 보세요.';
 }
 
+/** releases/latest 응답의 assets 에서 허용된 .apk 주소를 찾는다. 없으면 undefined. */
+export function findApkAsset(rel: Record<string, unknown> | null | undefined): string | undefined {
+  const assets = Array.isArray(rel?.assets) ? (rel!.assets as Array<Record<string, unknown>>) : [];
+  for (const a of assets) {
+    const u = typeof a?.browser_download_url === 'string' ? a.browser_download_url.trim() : '';
+    if (isAllowedApkUrl(u)) return u;
+  }
+  return undefined;
+}
+
+/** 안드로이드 앱(Tauri WebView) 안에서 돌고 있는가 — 인앱 업데이트·네이티브 오브 기능의 조건. */
+export function onAndroidApp(): boolean {
+  return isTauri() && typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+}
+
 export type CheckOptions = {
   fetch?: typeof fetch;
   env?: EnvLike;
@@ -104,6 +131,8 @@ export async function checkForUpdate(opts: CheckOptions = {}): Promise<UpdateRes
           date: String(rel.published_at ?? rel.created_at ?? ''),
           url: typeof rel.html_url === 'string' && rel.html_url ? rel.html_url : RELEASES_PAGE,
         };
+        const apkUrl = findApkAsset(rel);
+        if (apkUrl) latest.apkUrl = apkUrl;
         return { ok: true, available: compareVersions(latest.version, current.version) > 0, current, latest };
       }
     }
@@ -148,6 +177,71 @@ export function updateStatusText(r: UpdateResult): string {
     return `최신 빌드는 ${r.latest.version}${tail}이에요. 지금 설치된 앱은 빌드 정보가 없어 새 것인지 비교할 수 없어요. 다운로드 페이지에서 확인해 주세요.`;
   }
   return `지금 최신이에요 (${r.latest.version}${tail}).`;
+}
+
+/** 새 버전에 인앱 업데이트(릴리스 .apk 자산)를 쓸 수 있는가. */
+export function canInAppUpdate(r: UpdateResult | null | undefined): boolean {
+  return !!r && r.ok && r.available && isAllowedApkUrl(r.latest.apkUrl);
+}
+
+/** 다운로드 진행률 (percent: 0..100, 전체 크기를 모르면 -1). */
+export type InstallProgress = { downloaded: number; total: number; percent: number };
+export type InstallOutcome = { ok: true; bytes?: number } | { ok: false; needPermission?: boolean; message: string };
+
+type InvokeFn = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+type ChannelLike = { onmessage: ((m: unknown) => void) | null };
+
+export type InstallOptions = {
+  fileName?: string;
+  onProgress?: (p: InstallProgress) => void;
+  /** 시험용: Tauri invoke 대신 부를 함수 */
+  call?: InvokeFn;
+  /** 시험용: Tauri Channel 대신 쓸 채널 */
+  makeChannel?: () => ChannelLike;
+  /** 시험용: 안드로이드 앱인지 강제 */
+  android?: boolean;
+};
+
+/**
+ * 원탭 인앱 업데이트: Kotlin 플러그인(plugin:ultronupdate|downloadAndInstall)이
+ * 공개 릴리스 APK 를 cacheDir 로 내려받아 시스템 설치 창을 연다.
+ * 권한(알 수 없는 앱 설치 허용)이 없으면 needPermission=true 로 돌아오고, 설정 화면을 열어 준다.
+ */
+export async function installApkUpdate(apkUrl: string, opts: InstallOptions = {}): Promise<InstallOutcome> {
+  const url = typeof apkUrl === 'string' ? apkUrl.trim() : '';
+  if (!isAllowedApkUrl(url)) {
+    return { ok: false, message: '새 버전 APK 주소를 찾지 못했어요. 다운로드 페이지에서 받아 주세요.' };
+  }
+  const android = opts.android ?? onAndroidApp();
+  if (!android) {
+    return { ok: false, message: '앱 안 업데이트는 안드로이드 앱에서만 돼요. 다운로드 페이지를 열어 주세요.' };
+  }
+  const call = opts.call ?? (invoke as unknown as InvokeFn);
+  const fileName = opts.fileName?.trim() || url.split('/').pop()!.replace(/[?#].*$/, '');
+  try {
+    let ch: ChannelLike | null = null;
+    if (opts.onProgress) {
+      ch = opts.makeChannel ? opts.makeChannel() : (new Channel() as unknown as ChannelLike);
+      const report = opts.onProgress;
+      ch.onmessage = (m) => {
+        const p = m as Partial<InstallProgress> | null | undefined;
+        if (p && typeof p.percent === 'number') {
+          report({ downloaded: Number(p.downloaded) || 0, total: Number(p.total) || 0, percent: p.percent });
+        }
+      };
+    }
+    const args: Record<string, unknown> = { url, fileName };
+    if (ch) args.onProgress = ch;
+    const r = (await call('plugin:ultronupdate|downloadAndInstall', args)) as Record<string, unknown> | null | undefined;
+    if (r?.ok === true) return { ok: true, bytes: Number(r.bytes) || undefined };
+    return {
+      ok: false,
+      needPermission: r?.needPermission === true,
+      message: typeof r?.error === 'string' ? r.error : '업데이트를 설치하지 못했어요. 다시 해 보세요.',
+    };
+  } catch {
+    return { ok: false, message: '앱 안에서 업데이트를 시작하지 못했어요. 다운로드 페이지에서 받아 주세요.' };
+  }
 }
 
 /** 현재 버전 표시: "v1.0.4 · a1b2c3d" */

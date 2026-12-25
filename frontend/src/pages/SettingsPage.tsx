@@ -38,7 +38,7 @@ import {
   type MemoryStats,
 } from '../lib/api';
 import { isAutoUpdateDisabled, setAutoUpdateDisabled } from '../components/Desktop/UpdateChecker';
-import { checkForUpdate, currentVersionLabel, openDownloadPage, updateStatusText, type UpdateResult } from '../lib/appUpdate';
+import { canInAppUpdate, checkForUpdate, currentVersionLabel, installApkUpdate, openDownloadPage, updateStatusText, type UpdateResult } from '../lib/appUpdate';
 
 const CLOUD_KEY_STATUS_CHANGED = 'openjarvis-cloud-key-status-changed';
 
@@ -315,6 +315,25 @@ export function SettingsPage() {
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateResult | null>(null);
   const [updateOpened, setUpdateOpened] = useState(false);
+  // v5 원탭 인앱 업데이트: 릴리스에 .apk 자산이 있으면 [지금 업데이트]로 앱 안에서 내려받아 설치 창을 연다.
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updatePercent, setUpdatePercent] = useState<number | null>(null);
+  const [updateInstallMsg, setUpdateInstallMsg] = useState('');
+
+  const handleInstallNow = useCallback(async () => {
+    if (!updateResult || !updateResult.ok || !updateResult.latest.apkUrl) return;
+    setUpdateInstalling(true);
+    setUpdatePercent(null);
+    setUpdateInstallMsg('');
+    const r = await installApkUpdate(updateResult.latest.apkUrl, { onProgress: (p) => setUpdatePercent(p.percent) });
+    setUpdateInstalling(false);
+    if (r.ok) {
+      setUpdateInstallMsg('내려받았어요. 안드로이드 설치 창에서 "설치"를 눌러 주세요.');
+    } else {
+      setUpdatePercent(null);
+      setUpdateInstallMsg(r.message);
+    }
+  }, [updateResult]);
 
   const handleAutoUpdateToggle = useCallback((enabled: boolean) => {
     setAutoUpdateEnabled(enabled);
@@ -1004,13 +1023,32 @@ export function SettingsPage() {
             {updateResult && (
               <div className="text-xs px-1 pb-2" role="status" style={{ color: updateResult.ok && updateResult.available ? 'var(--color-accent)' : 'var(--color-text-secondary)' }}>
                 <p className="mb-2">{updateStatusText(updateResult)}</p>
+                {canInAppUpdate(updateResult) && (
+                  <button
+                    onClick={() => void handleInstallNow()}
+                    disabled={updateInstalling}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium mb-2"
+                    style={{ background: 'var(--color-accent)', border: 'none', color: '#1a0505', cursor: 'pointer' }}
+                  >
+                    {updateInstalling
+                      ? updatePercent !== null && updatePercent >= 0
+                        ? `내려받는 중… ${updatePercent}%`
+                        : '내려받는 중…'
+                      : '지금 업데이트 (앱 안에서 설치)'}
+                  </button>
+                )}
+                {updateInstallMsg && (
+                  <p className="mb-2" role="status">
+                    {updateInstallMsg}
+                  </p>
+                )}
                 {updateResult.ok && (
                   <button
                     onClick={() => {
                       void openDownloadPage(updateResult.latest.url).then((ok) => ok && setUpdateOpened(true));
                     }}
                     className="px-3 py-1.5 rounded-lg text-xs font-medium"
-                    style={{ background: 'var(--color-accent)', border: 'none', color: '#1a0505', cursor: 'pointer' }}
+                    style={{ background: canInAppUpdate(updateResult) ? 'var(--color-bg-tertiary)' : 'var(--color-accent)', border: '1px solid var(--color-border)', color: canInAppUpdate(updateResult) ? 'var(--color-text)' : '#1a0505', cursor: 'pointer' }}
                   >
                     {updateOpened ? '브라우저에서 열었어요' : '다운로드 페이지 열기'}
                   </button>

@@ -13,6 +13,8 @@
     <!-- 화면 분석 (ScreenCaptureService.kt): MediaProjection 캡처는 포그라운드 서비스로만 허용된다 (Android 10+, Android 14+는 mediaProjection 타입 필수) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- 원탭 인앱 업데이트 (AppUpdatePlugin.kt): 내려받은 APK 로 시스템 설치 창을 여는 데 필요. 실제 설치는 사용자가 설치 창에서 누른다 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <!-- Android 11+ hides other apps: let VoicePlugin find the speech services. -->

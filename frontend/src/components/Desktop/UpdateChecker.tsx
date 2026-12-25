@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { checkForUpdate, kstDate, openDownloadPage, type UpdateResult } from '../../lib/appUpdate';
+import { canInAppUpdate, checkForUpdate, installApkUpdate, kstDate, onAndroidApp, openDownloadPage, type UpdateResult } from '../../lib/appUpdate';
 
 /**
  * 구름 자비스 업데이트 배너 — 공개 저장소(tenhsy-max/grum-jarvis)의 최신 빌드를 실제로 확인한다.
@@ -35,6 +35,27 @@ export function UpdateChecker() {
   const [result, setResult] = useState<UpdateResult | null>(null);
   const [dismissed, setDismissed] = useState(false);
   const [opened, setOpened] = useState(false);
+  // v5 원탭 인앱 업데이트: 릴리스에 .apk 자산이 있고 안드로이드 앱이면 앱 안에서 내려받아 설치 창을 바로 연다.
+  const [installing, setInstalling] = useState(false);
+  const [percent, setPercent] = useState<number | null>(null);
+  const [installMsg, setInstallMsg] = useState('');
+  const [installed, setInstalled] = useState(false);
+
+  const installNow = useCallback(async () => {
+    if (!result || !result.ok || !result.latest.apkUrl) return;
+    setInstalling(true);
+    setPercent(null);
+    setInstallMsg('');
+    const r = await installApkUpdate(result.latest.apkUrl, { onProgress: (p) => setPercent(p.percent) });
+    setInstalling(false);
+    if (r.ok) {
+      setInstalled(true);
+      setInstallMsg('내려받았어요. 안드로이드 설치 창에서 "설치"를 눌러 주세요.');
+    } else {
+      setPercent(null);
+      setInstallMsg(r.message);
+    }
+  }, [result]);
 
   const tick = useCallback(async (alive: () => boolean) => {
     const r = await checkForUpdate();
@@ -63,6 +84,7 @@ export function UpdateChecker() {
   if (dismissed || !result || !result.ok || !result.available) return null; // 실패는 조용히 넘어간다
   const latest = result.latest;
   const when = kstDate(latest.date);
+  const oneTap = canInAppUpdate(result) && onAndroidApp();
 
   return (
     <div style={styles.banner} role="status" aria-live="polite">
@@ -70,10 +92,22 @@ export function UpdateChecker() {
         <span>
           새 버전이 있어요 · <strong>{latest.version}</strong>
           {when && <span style={styles.date}> · {when}</span>}
+          {installMsg && <span style={styles.date}> · {installMsg}</span>}
         </span>
         <div style={styles.actions}>
+          {oneTap && (
+            <button style={styles.primaryBtn} disabled={installing} onClick={() => void installNow()}>
+              {installing
+                ? percent !== null && percent >= 0
+                  ? `내려받는 중… ${percent}%`
+                  : '내려받는 중…'
+                : installed
+                  ? '설치 창을 열었어요'
+                  : '지금 업데이트'}
+            </button>
+          )}
           <button
-            style={styles.primaryBtn}
+            style={oneTap ? styles.secondaryBtn : styles.primaryBtn}
             onClick={() => {
               void openDownloadPage(latest.url).then((ok) => ok && setOpened(true));
             }}

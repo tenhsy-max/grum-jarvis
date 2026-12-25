@@ -27,7 +27,11 @@ fn main() {
             )
             .plugin("ultronpilot", plugin(&["state", "allow", "fly", "halt"]))
             .plugin("ultroncommand", plugin(&["run", "lookup", "orb"]))
-            .plugin("ultronscreen", plugin(&["status", "request", "capture", "recapture", "take", "open"])),
+            .plugin(
+                "ultronscreen",
+                plugin(&["status", "request", "capture", "recapture", "take", "open", "cloverSync", "cloverStatus"]),
+            )
+            .plugin("ultronupdate", plugin(&["status", "downloadAndInstall"])),
     )
     .expect("tauri build");
 }

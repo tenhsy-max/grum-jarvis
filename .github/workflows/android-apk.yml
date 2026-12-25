@@ -81,6 +81,11 @@ jobs:
         working-directory: frontend
         run: npm run build:tauri
 
+      - name: Match Tauri CLI identifier to Kotlin namespace
+        working-directory: android
+        run: |
+          node -e "const fs=require('fs'),p='src-tauri/tauri.conf.json',c=JSON.parse(fs.readFileSync(p,'utf8'));c.identifier='com.ultron.phone';fs.writeFileSync(p,JSON.stringify(c,null,2));"
+
       - name: Build Android APK (debug, arm64)
         working-directory: android
         run: ../frontend/node_modules/.bin/tauri android build --apk --debug --target aarch64

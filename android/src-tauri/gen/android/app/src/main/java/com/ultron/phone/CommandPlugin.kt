@@ -49,7 +49,8 @@ class LookupArgs {
 
 @InvokeArg
 class OrbArgs {
-    var action: String = "status" // status | on | off | permission
+    var action: String = "status" // status | on | off | permission | roaming
+    var roaming: Boolean = true // action = "roaming"일 때의 값
 }
 
 /**
@@ -141,16 +142,25 @@ class CommandPlugin(private val activity: Activity) : Plugin(activity) {
         else -> null
     }
 
-    /** 바탕화면 파란 오브(OrbOverlayService.kt): status | on | off | permission(Android 설정 열기). 키는 없다. */
+    /** 바탕화면 오브(OrbOverlayService.kt): status | on | off | permission(Android 설정 열기) | roaming(배회 켜기/끄기). 키는 없다. */
     @Command
     fun orb(invoke: Invoke) {
         val a = invoke.parseArgs(OrbArgs::class.java)
-        val state = { invoke.resolve(JSObject().apply { put("on", OrbOverlayService.on); put("permission", OrbOverlayService.canDraw(activity)) }) }
+        val obj = { on: Boolean, perm: Boolean ->
+            JSObject().apply {
+                put("on", on)
+                put("permission", perm)
+                put("roaming", OrbOverlayService.isRoaming(activity))
+            }
+        }
+        val state = {
+            invoke.resolve(obj(OrbOverlayService.on, OrbOverlayService.canDraw(activity)))
+        }
         when (a.action) {
             "on" -> {
                 if (OrbOverlayService.canDraw(activity)) {
                     OrbOverlayService.start(activity)
-                    invoke.resolve(JSObject().apply { put("on", true); put("permission", true) })
+                    invoke.resolve(obj(true, true))
                 } else state()
             }
             "off" -> {
@@ -161,6 +171,10 @@ class CommandPlugin(private val activity: Activity) : Plugin(activity) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     runCatching { go(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${activity.packageName}"))) }
                 }
+                state()
+            }
+            "roaming" -> {
+                OrbOverlayService.setRoaming(activity, a.roaming)
                 state()
             }
             else -> state()

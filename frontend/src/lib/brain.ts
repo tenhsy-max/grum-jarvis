@@ -123,11 +123,12 @@ export function keyOwner(key: string): Provider | null {
 /** Names of the clouds the phone can use now. */
 export const cloudNames = (link: PhoneLink, pc: AiKeys = pcKeys()): string[] => [...new Set(routes(link, pc, [], null, false).map((r) => r.name))];
 
-/** Everything that may answer, in the order to try it. Your own key wins over the PC's. Never a paid AI you didn't switch on. */
-export function routes(link: PhoneLink, pc: AiKeys, messages: Msg[], image: string | null, gemma: boolean, extra: object = {}, pilot = false): Route[] {
+/** Everything that may answer, in the order to try it. Your own key wins over the PC's. Never a paid AI you didn't switch on.
+ * `imageNote`: the sentence added after the question when a picture goes with it (camera by default; 화면 분석은 screenVision.ts). */
+export function routes(link: PhoneLink, pc: AiKeys, messages: Msg[], image: string | null, gemma: boolean, extra: object = {}, pilot = false, imageNote?: string): Route[] {
   const cloud: Route[] = [];
   const add = (name: string, o: Other, more: object = {}) => {
-    const body: Record<string, unknown> = { ...extra, ...more, model: o.model, messages: withImage(messages, image) };
+    const body: Record<string, unknown> = { ...extra, ...more, model: o.model, messages: withImage(messages, image, imageNote) };
     if (/^https:\/\/api\.(anthropic|openai)\.com\//.test(o.base)) {
       // Their new models refuse a temperature, and count silent thinking as length.
       delete body.temperature;

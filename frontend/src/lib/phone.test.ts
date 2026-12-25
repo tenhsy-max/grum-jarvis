@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { cameraCommand, isBlack, shownLook, ttsErrorMessage, withImage } from './phone';
+import { describe, expect, it, vi } from 'vitest';
+import { cameraCommand, isBlack, orbCommand, shownLook, ttsErrorMessage, withImage } from './phone';
+
+const invokeMock = vi.fn();
+vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invokeMock(...args) }));
 
 describe('cameraCommand', () => {
   it.each([
@@ -35,6 +38,28 @@ describe('withImage', () => {
     expect(msgs[1].content).toBe('What is this?');
   });
   it('sends plain text without a picture', () => expect(withImage(msgs, null)).toBe(msgs));
+  it('puts the caller\'s own sentence after the question (화면 분석)', () => {
+    const out = withImage(msgs, 'data:image/jpeg;base64,x', '이 사진은 화면 스크린샷이야.') as { content: { text?: string }[] }[];
+    expect(out[1].content[0].text).toBe('What is this?\n\n이 사진은 화면 스크린샷이야.');
+    expect(out[1].content[0].text).not.toMatch(/phone camera sees/i);
+  });
+});
+
+describe('orbCommand (구름펫 오브 · 배회 토글)', () => {
+  it('passes the roaming choice and reads the full state back', async () => {
+    invokeMock.mockResolvedValueOnce({ on: true, permission: true, roaming: false });
+    expect(await orbCommand('roaming', false)).toEqual({ on: true, permission: true, roaming: false });
+    expect(invokeMock).toHaveBeenLastCalledWith('plugin:ultroncommand|orb', { action: 'roaming', roaming: false });
+  });
+  it('asks for plain status without a roaming value', async () => {
+    invokeMock.mockResolvedValueOnce({ on: true, permission: true, roaming: true });
+    expect(await orbCommand('status')).toEqual({ on: true, permission: true, roaming: true });
+    expect(invokeMock).toHaveBeenLastCalledWith('plugin:ultroncommand|orb', { action: 'status' });
+  });
+  it('falls back to roaming ON when the plugin cannot be reached', async () => {
+    invokeMock.mockRejectedValueOnce(new Error('no plugin'));
+    expect(await orbCommand('status')).toEqual({ on: false, permission: false, roaming: true });
+  });
 });
 
 const px = (...rgb: number[]) => new Uint8ClampedArray([5, 4, 6, 255, ...rgb, 255]);

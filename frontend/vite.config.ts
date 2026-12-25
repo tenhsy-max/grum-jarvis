@@ -1,8 +1,23 @@
 import path from 'path';
+import fs from 'fs';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
+
+// 구름 자비스 업데이트 확인(lib/appUpdate.ts)이 이 앱의 빌드를 알아보게: tauri.conf.json 버전 + CI 커밋(GITHUB_SHA).
+// Android APK 워크플로는 GITHUB_SHA 를 스스로 넣어 주고, 로컬 빌드에서는 VITE_APP_VERSION / VITE_APP_COMMIT 로 넣는다.
+function appVersion(): string {
+  if (process.env.VITE_APP_VERSION) return process.env.VITE_APP_VERSION;
+  try {
+    const conf = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../android/src-tauri/tauri.conf.json'), 'utf8'));
+    if (conf && typeof conf.version === 'string' && conf.version) return conf.version;
+  } catch {
+    /* 설정 파일이 없으면 기본값 */
+  }
+  return '1.0.4';
+}
+const appCommit = process.env.VITE_APP_COMMIT || process.env.GITHUB_SHA || '';
 
 // VITE_SUPABASE_ANON_KEY is intentionally NOT required here: a missing key
 // disables the savings leaderboard at runtime (see src/lib/supabase.ts) rather
@@ -22,6 +37,8 @@ export default defineConfig({
     'import.meta.env.VITE_ULTRON_CLOUD_MODEL': JSON.stringify(
       process.env.ULTRON_CLOUD_MODEL || process.env.OMNIROUTE_MODEL || 'ultron-free',
     ),
+    'import.meta.env.VITE_APP_VERSION': JSON.stringify(appVersion()),
+    'import.meta.env.VITE_APP_COMMIT': JSON.stringify(appCommit),
   },
   resolve: {
     alias: {

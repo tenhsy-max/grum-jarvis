@@ -1,5 +1,6 @@
 package com.ultron.phone
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.view.View
@@ -13,7 +14,15 @@ class MainActivity : TauriActivity() {
     /** 퀵타일·바탕화면 오브가 "열자마자 듣기"로 앱을 열 때 쓰는 extra */
     const val EXTRA_LISTEN = "grum_listen"
 
+    /** 오브 메뉴의 '화면 설명'·'새 화면 찍기'로 화면을 찍고 돌아올 때 쓰는 extra */
+    const val EXTRA_SCREEN = "grum_screen"
+
+    /** 오브 메뉴의 '문제 풀이'로 앱을 열 때 쓰는 extra */
+    const val EXTRA_SOLVE = "grum_solve"
+
     @Volatile private var pendingListen = false
+    @Volatile private var pendingScreen = false
+    @Volatile private var pendingSolve = false
 
     /** 지금 듣는 중인지 (퀵타일·오브 표시용) */
     @Volatile var listening = false
@@ -29,20 +38,61 @@ class MainActivity : TauriActivity() {
       pendingListen = false
       return v
     }
+
+    /** 화면 캡처 결과가 기다린다고 알린다. HUD가 plugin:ultronscreen|take 로 꺼내 간다. */
+    fun askScreen() {
+      pendingScreen = true
+    }
+
+    fun takePendingScreenOpen(): Boolean {
+      val v = pendingScreen
+      pendingScreen = false
+      return v
+    }
+
+    /** 문제 풀이 모드로 열라는 신호. */
+    fun askSolve() {
+      pendingSolve = true
+    }
+
+    fun takePendingSolve(): Boolean {
+      val v = pendingSolve
+      pendingSolve = false
+      return v
+    }
+
+    private fun readIntent(intent: Intent?) {
+      if (intent == null) return
+      if (intent.getBooleanExtra(EXTRA_LISTEN, false)) {
+        askListen()
+        intent.removeExtra(EXTRA_LISTEN)
+      }
+      if (intent.getBooleanExtra(EXTRA_SCREEN, false)) {
+        askScreen()
+        intent.removeExtra(EXTRA_SCREEN)
+      }
+      if (intent.getBooleanExtra(EXTRA_SOLVE, false)) {
+        askSolve()
+        intent.removeExtra(EXTRA_SOLVE)
+      }
+    }
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     // Ultron is always dark: light status and navigation icons, whatever the phone's theme.
     enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
     super.onCreate(savedInstanceState)
-    if (intent?.getBooleanExtra(EXTRA_LISTEN, false) == true) {
-      askListen()
-      intent.removeExtra(EXTRA_LISTEN)
-    }
+    readIntent(intent)
     // Edge to edge, Android no longer makes room for the keyboard: lift Ultron above it.
     ViewCompat.setOnApplyWindowInsetsListener(findViewById<View>(android.R.id.content)) { view, insets ->
       view.setPadding(0, 0, 0, insets.getInsets(WindowInsetsCompat.Type.ime()).bottom)
       insets
     }
+  }
+
+  /** 앱이 이미 떠 있을 때 오브·퀵타일이 다시 열면(intent) 그 신호를 읽는다. */
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    readIntent(intent)
   }
 }

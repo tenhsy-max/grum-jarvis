@@ -48,6 +48,17 @@ fn command<R: Runtime>() -> TauriPlugin<R> {
         .build()
 }
 
+/// 화면 분석: 다른 앱에 보이는 화면을 MediaProjection으로 한 장 찍는다 (ScreenCapturePlugin.kt).
+fn screen<R: Runtime>() -> TauriPlugin<R> {
+    Builder::new("ultronscreen")
+        .setup(|_app, _api| {
+            #[cfg(target_os = "android")]
+            _api.register_android_plugin("com.ultron.phone", "ScreenCapturePlugin")?;
+            Ok(())
+        })
+        .build()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -55,6 +66,7 @@ pub fn run() {
         .plugin(brain())
         .plugin(pilot())
         .plugin(command())
+        .plugin(screen())
         .run(tauri::generate_context!())
         .expect("error while running Ultron");
 }

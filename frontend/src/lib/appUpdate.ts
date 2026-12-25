@@ -1,0 +1,175 @@
+/**
+ * 구름 자비스 업데이트 확인 — 공개 저장소 tenhsy-max/grum-jarvis 를 실제로 확인한다.
+ *
+ * 1) releases/latest 에 릴리스가 있으면 그 태그를 앱 버전(VITE_APP_VERSION)과 비교.
+ * 2) 릴리스가 없으면 android-apk.yml 워크플로의 최근 성공 빌드(head_sha·날짜·html_url)를 읽어
+ *    이 앱을 빌드한 커밋(VITE_APP_COMMIT)과 비교한다.
+ * 3) API 실패·오프라인·레이트리밋은 앱을 죽이지 않고 한글 안내만 돌려준다 (자동 팝업 없음).
+ *
+ * 공개 GitHub API만 읽는다: 키·토큰 없음, 유료 API 없음.
+ */
+import { invoke } from '@tauri-apps/api/core';
+import { isTauri } from './api';
+
+export const GRUM_REPO = 'tenhsy-max/grum-jarvis';
+export const GRUM_APK_WORKFLOW = 'android-apk.yml';
+/** 다운로드 페이지: 최신 APK는 이 워크플로의 최근 성공 실행(Artifacts)에서 받는다. */
+export const DOWNLOAD_PAGE = `https://github.com/${GRUM_REPO}/actions/workflows/${GRUM_APK_WORKFLOW}`;
+export const RELEASES_PAGE = `https://github.com/${GRUM_REPO}/releases`;
+
+export type BuildInfo = { version: string; commit: string };
+export type LatestBuild = {
+  source: 'release' | 'workflow';
+  version: string; // 릴리스 태그 또는 "빌드 #번호"
+  commit: string; // 커밋 SHA (모르면 '')
+  date: string; // ISO 시각
+  url: string; // 사람이 열 페이지
+};
+
+export type UpdateResult =
+  | { ok: true; available: boolean; unknown?: boolean; current: BuildInfo; latest: LatestBuild }
+  | { ok: false; current: BuildInfo; message: string };
+
+type EnvLike = { VITE_APP_VERSION?: string; VITE_APP_COMMIT?: string };
+
+/** 이 앱의 빌드 정보. VITE_ 값이 없으면 기본값으로 안전하게 동작한다. */
+export function currentBuild(env: EnvLike = (import.meta.env ?? {}) as EnvLike): BuildInfo {
+  const version = String(env.VITE_APP_VERSION ?? '').trim() || '1.0.4';
+  const commit = String(env.VITE_APP_COMMIT ?? '').trim();
+  return { version, commit };
+}
+
+/** '1.0.10' > '1.0.9'. 숫자 부분만 비교하고 그 밖의 글자는 무시한다. */
+export function compareVersions(a: string, b: string): number {
+  const pa = a.split(/[^0-9]+/).filter(Boolean).map(Number);
+  const pb = b.split(/[^0-9]+/).filter(Boolean).map(Number);
+  const n = Math.max(pa.length, pb.length);
+  for (let i = 0; i < n; i++) {
+    const x = pa[i] ?? 0;
+    const y = pb[i] ?? 0;
+    if (x !== y) return x > y ? 1 : -1;
+  }
+  return 0;
+}
+
+/** 같은 커밋인가 (짧은 SHA 7자리와 전체 SHA를 서로 맞춰 본다). */
+export function sameCommit(a: string, b: string): boolean {
+  const x = a.trim().toLowerCase();
+  const y = b.trim().toLowerCase();
+  if (!x || !y) return false;
+  if (x === y) return true;
+  if (x.length < 7 || y.length < 7) return false;
+  return x.startsWith(y.slice(0, 7)) || y.startsWith(x.slice(0, 7));
+}
+
+/** ISO 시각 → 한국 시간 "2026-12-25 16:30" (실행 환경의 시간대와 상관없이 같은 글자). */
+export function kstDate(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms + 9 * 3600 * 1000);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+}
+
+function rateMessage(r: Response): string {
+  const left = r.headers?.get?.('x-ratelimit-remaining');
+  if (left === '0') return 'GitHub 확인 한도를 다 썼어요. 보통 1시간 안에 다시 풀려요. 잠시 뒤에 다시 확인해 주세요.';
+  return 'GitHub가 지금 확인을 받지 않았어요. 잠시 뒤에 다시 해 보세요.';
+}
+
+export type CheckOptions = {
+  fetch?: typeof fetch;
+  env?: EnvLike;
+};
+
+/** 공개 저장소에서 최신 릴리스 또는 최근 성공 APK 빌드를 확인한다. 던지지 않고 결과로 말한다. */
+export async function checkForUpdate(opts: CheckOptions = {}): Promise<UpdateResult> {
+  const f = opts.fetch ?? fetch;
+  const current = currentBuild(opts.env);
+  const headers: Record<string, string> = { Accept: 'application/vnd.github+json' };
+  const get = (url: string) => f(url, { headers, signal: AbortSignal.timeout(8000) });
+  try {
+    // 1) 릴리스
+    const r1 = await get(`https://api.github.com/repos/${GRUM_REPO}/releases/latest`);
+    if (r1.status === 403 || r1.status === 429) return { ok: false, current, message: rateMessage(r1) };
+    if (r1.ok) {
+      const rel = (await r1.json()) as Record<string, unknown>;
+      const tag = typeof rel.tag_name === 'string' ? rel.tag_name : '';
+      if (tag) {
+        const target = typeof rel.target_commitish === 'string' ? rel.target_commitish : '';
+        const latest: LatestBuild = {
+          source: 'release',
+          version: tag.replace(/^v/i, ''),
+          commit: /^[0-9a-f]{7,40}$/i.test(target) ? target : '',
+          date: String(rel.published_at ?? rel.created_at ?? ''),
+          url: typeof rel.html_url === 'string' && rel.html_url ? rel.html_url : RELEASES_PAGE,
+        };
+        return { ok: true, available: compareVersions(latest.version, current.version) > 0, current, latest };
+      }
+    }
+
+    // 2) 릴리스가 없으면: 최근 성공한 APK 빌드
+    const r2 = await get(
+      `https://api.github.com/repos/${GRUM_REPO}/actions/workflows/${GRUM_APK_WORKFLOW}/runs?status=success&per_page=1`,
+    );
+    if (r2.status === 403 || r2.status === 429) return { ok: false, current, message: rateMessage(r2) };
+    if (!r2.ok) return { ok: false, current, message: `업데이트 정보를 가져오지 못했어요 (HTTP ${r2.status}). 잠시 뒤에 다시 해 보세요.` };
+    const data = (await r2.json()) as { workflow_runs?: Array<Record<string, unknown>> };
+    const run = Array.isArray(data?.workflow_runs) ? data.workflow_runs[0] : undefined;
+    if (!run) {
+      return { ok: false, current, message: '아직 성공한 APK 빌드가 없어요. 첫 빌드가 끝나면 여기서 확인할 수 있어요.' };
+    }
+    const sha = typeof run.head_sha === 'string' ? run.head_sha : '';
+    const num = Number(run.run_number);
+    const latest: LatestBuild = {
+      source: 'workflow',
+      version: Number.isFinite(num) && num > 0 ? `빌드 #${num}` : '최신 빌드',
+      commit: sha,
+      date: String(run.updated_at ?? run.created_at ?? ''),
+      url: typeof run.html_url === 'string' && run.html_url ? run.html_url : DOWNLOAD_PAGE,
+    };
+    if (!current.commit) {
+      // 이 앱은 빌드 커밋을 모른다(1회성): 새 것인지 단정하지 않고 최신 빌드 정보만 보여 준다.
+      return { ok: true, available: false, unknown: true, current, latest };
+    }
+    return { ok: true, available: !!sha && !sameCommit(sha, current.commit), current, latest };
+  } catch {
+    return { ok: false, current, message: '인터넷에 연결할 수 없어 업데이트를 확인하지 못했어요. 연결을 확인하고 다시 해 보세요.' };
+  }
+}
+
+/** 설정 화면·버튼에 한 줄로 보여 줄 안내 문구. */
+export function updateStatusText(r: UpdateResult): string {
+  if (!r.ok) return r.message;
+  const when = kstDate(r.latest.date);
+  const tail = when ? ` · ${when}` : '';
+  if (r.available) return `새 버전이 있어요: ${r.latest.version}${tail}`;
+  if (r.unknown) {
+    return `최신 빌드는 ${r.latest.version}${tail}이에요. 지금 설치된 앱은 빌드 정보가 없어 새 것인지 비교할 수 없어요. 다운로드 페이지에서 확인해 주세요.`;
+  }
+  return `지금 최신이에요 (${r.latest.version}${tail}).`;
+}
+
+/** 현재 버전 표시: "v1.0.4 · a1b2c3d" */
+export function currentVersionLabel(b: BuildInfo = currentBuild()): string {
+  return b.commit ? `v${b.version} · ${b.commit.slice(0, 7)}` : `v${b.version}`;
+}
+
+/** 다운로드 페이지(구름 자비스 공개 저장소)를 브라우저로 연다. 다른 주소는 무시한다. */
+export async function openDownloadPage(url: string = DOWNLOAD_PAGE): Promise<boolean> {
+  const safe = /^https:\/\/github\.com\/tenhsy-max\/grum-jarvis(\/|$)/.test(url) ? url : DOWNLOAD_PAGE;
+  if (isTauri() && /Android/i.test(navigator.userAgent)) {
+    try {
+      await invoke('plugin:ultronscreen|open', { url: safe });
+      return true;
+    } catch {
+      /* 플러그인이 없으면 아래 브라우저 열기로 넘어간다 */
+    }
+  }
+  try {
+    window.open(safe, '_blank', 'noopener,noreferrer');
+    return true;
+  } catch {
+    return false;
+  }
+}

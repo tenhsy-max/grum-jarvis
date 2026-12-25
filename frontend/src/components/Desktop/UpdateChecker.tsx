@@ -1,6 +1,12 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { checkForUpdate, kstDate, openDownloadPage, type UpdateResult } from '../../lib/appUpdate';
 
-type UpdateState = 'idle' | 'available' | 'downloading' | 'ready' | 'error';
+/**
+ * 구름 자비스 업데이트 배너 — 공개 저장소(tenhsy-max/grum-jarvis)의 최신 빌드를 실제로 확인한다.
+ * 새 빌드가 있을 때만 "새 버전이 있어요" + "다운로드 페이지 열기" 배너를 띄운다.
+ * 확인 실패(오프라인·레이트리밋)는 조용히 넘어간다: 자동 팝업으로 귀찮게 하지 않는다.
+ * 수동 확인(설정 화면의 "업데이트 확인")은 appUpdate.checkForUpdate() 를 직접 불러 결과를 보여 준다.
+ */
 
 const CHECK_INTERVAL_MS = 30 * 60 * 1000; // 30 minutes
 const DISABLED_KEY = 'oj-auto-update-disabled';
@@ -20,128 +26,65 @@ export function setAutoUpdateDisabled(disabled: boolean): void {
     } else {
       localStorage.removeItem(DISABLED_KEY);
     }
-  } catch {}
+  } catch {
+    /* private mode: the choice just does not persist */
+  }
 }
 
 export function UpdateChecker() {
-  const [state, setState] = useState<UpdateState>('idle');
-  const [version, setVersion] = useState('');
-  const [progress, setProgress] = useState(0);
-  const [errorMsg, setErrorMsg] = useState('');
+  const [result, setResult] = useState<UpdateResult | null>(null);
   const [dismissed, setDismissed] = useState(false);
-  const updateRef = useRef<any>(null);
+  const [opened, setOpened] = useState(false);
 
-  const checkForUpdate = useCallback(async () => {
-    // Auto-update phone-home removed: never contacts an update server.
+  const tick = useCallback(async (alive: () => boolean) => {
+    const r = await checkForUpdate();
+    if (!alive()) return;
+    setResult(r);
+    if (r.ok && r.available) setDismissed(false);
   }, []);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !(window as any).__TAURI_INTERNALS__) {
-      return;
-    }
+    if (typeof window === 'undefined') return;
     if (isAutoUpdateDisabled()) return;
 
-    // Local dev escape hatch: skip the auto-update poll if explicitly
-    // disabled. Vite exposes any ``VITE_``-prefixed env var on
-    // ``import.meta.env``, so a frontend dev can ``export
-    // VITE_OPENJARVIS_NO_UPDATER=1`` before ``npm run tauri dev`` to
-    // silence the 30-min poll. See docs/desktop-auto-update.md.
-    const noUpdater = (import.meta as any).env?.VITE_OPENJARVIS_NO_UPDATER;
-    if (noUpdater === '1' || noUpdater === 'true') {
-      return;
-    }
+    // Local dev escape hatch: skip the 30-min poll if explicitly disabled.
+    const noUpdater = (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_OPENJARVIS_NO_UPDATER;
+    if (noUpdater === '1' || noUpdater === 'true') return;
 
-    checkForUpdate();
-    const interval = setInterval(checkForUpdate, CHECK_INTERVAL_MS);
-    return () => clearInterval(interval);
-  }, [checkForUpdate]);
+    let alive = true;
+    void tick(() => alive);
+    const interval = setInterval(() => void tick(() => alive), CHECK_INTERVAL_MS);
+    return () => {
+      alive = false;
+      clearInterval(interval);
+    };
+  }, [tick]);
 
-  const handleDownload = useCallback(async () => {
-    const update = updateRef.current;
-    if (!update) return;
-
-    setState('downloading');
-    setProgress(0);
-
-    try {
-      let downloaded = 0;
-      const contentLength = update.contentLength ?? 0;
-
-      await update.downloadAndInstall((event: any) => {
-        if (event.event === 'Progress') {
-          downloaded += event.data?.chunkLength ?? 0;
-          if (contentLength > 0) {
-            setProgress(Math.min(100, Math.round((downloaded / contentLength) * 100)));
-          }
-        } else if (event.event === 'Finished') {
-          setProgress(100);
-        }
-      });
-
-      setState('ready');
-    } catch (e: any) {
-      setErrorMsg(e?.message || 'Download failed');
-      setState('error');
-      setTimeout(() => setState('idle'), 5000);
-    }
-  }, []);
-
-  const handleRelaunch = useCallback(async () => {
-    try {
-      const { relaunch } = await import('@tauri-apps/plugin-process');
-      await relaunch();
-    } catch {
-      setErrorMsg('Please restart the application manually');
-      setState('error');
-      setTimeout(() => setState('idle'), 5000);
-    }
-  }, []);
-
-  const handleDisable = useCallback(() => {
-    setAutoUpdateDisabled(true);
-    setState('idle');
-    setDismissed(false);
-  }, []);
-
-  if (state === 'idle' || dismissed) return null;
+  if (dismissed || !result || !result.ok || !result.available) return null; // 실패는 조용히 넘어간다
+  const latest = result.latest;
+  const when = kstDate(latest.date);
 
   return (
-    <div style={styles.banner}>
-      {state === 'available' && (
-        <div style={styles.row}>
-          <span>Update available: <strong>v{version}</strong></span>
-          <div style={styles.actions}>
-            <button style={styles.primaryBtn} onClick={handleDownload}>Download</button>
-            <button style={styles.secondaryBtn} onClick={() => setDismissed(true)}>Later</button>
-            <button style={styles.muteBtn} onClick={handleDisable}>Disable auto-updates</button>
-          </div>
+    <div style={styles.banner} role="status" aria-live="polite">
+      <div style={styles.row}>
+        <span>
+          새 버전이 있어요 · <strong>{latest.version}</strong>
+          {when && <span style={styles.date}> · {when}</span>}
+        </span>
+        <div style={styles.actions}>
+          <button
+            style={styles.primaryBtn}
+            onClick={() => {
+              void openDownloadPage(latest.url).then((ok) => ok && setOpened(true));
+            }}
+          >
+            {opened ? '브라우저에서 열었어요' : '다운로드 페이지 열기'}
+          </button>
+          <button style={styles.secondaryBtn} onClick={() => setDismissed(true)}>
+            나중에
+          </button>
         </div>
-      )}
-
-      {state === 'downloading' && (
-        <div style={styles.row}>
-          <span>Downloading update... {progress}%</span>
-          <div style={styles.progressBar}>
-            <div style={{ ...styles.progressFill, width: `${progress}%` }} />
-          </div>
-        </div>
-      )}
-
-      {state === 'ready' && (
-        <div style={styles.row}>
-          <span style={{ color: '#a6e3a1' }}>Update installed.</span>
-          <div style={styles.actions}>
-            <button style={styles.successBtn} onClick={handleRelaunch}>Relaunch now</button>
-            <button style={styles.secondaryBtn} onClick={() => setDismissed(true)}>Later</button>
-          </div>
-        </div>
-      )}
-
-      {state === 'error' && (
-        <div style={styles.row}>
-          <span style={{ color: '#f38ba8' }}>Update error: {errorMsg}</span>
-        </div>
-      )}
+      </div>
     </div>
   );
 }
@@ -159,6 +102,7 @@ const styles: Record<string, React.CSSProperties> = {
     gap: '16px',
     fontSize: '13px',
   },
+  date: { color: '#a6adc8', fontSize: '12px' },
   actions: {
     display: 'flex',
     gap: '8px',
@@ -174,16 +118,6 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 600,
     cursor: 'pointer',
   },
-  successBtn: {
-    padding: '4px 14px',
-    border: 'none',
-    borderRadius: '4px',
-    backgroundColor: '#a6e3a1',
-    color: '#1e1e2e',
-    fontSize: '12px',
-    fontWeight: 600,
-    cursor: 'pointer',
-  },
   secondaryBtn: {
     padding: '4px 14px',
     border: '1px solid #45475a',
@@ -192,28 +126,5 @@ const styles: Record<string, React.CSSProperties> = {
     color: '#a6adc8',
     fontSize: '12px',
     cursor: 'pointer',
-  },
-  muteBtn: {
-    padding: '0',
-    border: 'none',
-    backgroundColor: 'transparent',
-    color: '#585b70',
-    fontSize: '11px',
-    cursor: 'pointer',
-    textDecoration: 'underline',
-  },
-  progressBar: {
-    flex: 1,
-    maxWidth: '300px',
-    height: '6px',
-    backgroundColor: '#313244',
-    borderRadius: '3px',
-    overflow: 'hidden',
-  },
-  progressFill: {
-    height: '100%',
-    backgroundColor: '#89b4fa',
-    borderRadius: '3px',
-    transition: 'width 0.3s ease',
   },
 };

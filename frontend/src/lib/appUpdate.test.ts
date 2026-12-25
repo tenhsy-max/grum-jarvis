@@ -3,10 +3,14 @@ import {
   DOWNLOAD_PAGE,
   GRUM_APK_WORKFLOW,
   GRUM_REPO,
+  canInAppUpdate,
   checkForUpdate,
   compareVersions,
   currentBuild,
   currentVersionLabel,
+  findApkAsset,
+  installApkUpdate,
+  isAllowedApkUrl,
   kstDate,
   sameCommit,
   updateStatusText,
@@ -156,5 +160,99 @@ describe('checkForUpdate', () => {
 
   it('points the download page at the public APK workflow', () => {
     expect(DOWNLOAD_PAGE).toBe('https://github.com/tenhsy-max/grum-jarvis/actions/workflows/android-apk.yml');
+  });
+});
+
+describe('in-app update (v5 원탭 업데이트)', () => {
+  const APK = 'https://github.com/tenhsy-max/grum-jarvis/releases/download/v1.0.6/grum-jarvis-1.0.6.apk';
+
+  it('only allows public release .apk asset urls', () => {
+    expect(isAllowedApkUrl(APK)).toBe(true);
+    expect(isAllowedApkUrl(`  ${APK}  `)).toBe(true);
+    expect(isAllowedApkUrl('https://github.com/tenhsy-max/grum-jarvis/releases/download/v1.0.6/Grum.Jarvis.APK')).toBe(true);
+    // 다른 저장소·http·액션 페이지·다른 파일·경로 이동·쿼리
+    expect(isAllowedApkUrl('https://github.com/someone-else/grum-jarvis/releases/download/v1/x.apk')).toBe(false);
+    expect(isAllowedApkUrl(APK.replace('https://', 'http://'))).toBe(false);
+    expect(isAllowedApkUrl('https://github.com/tenhsy-max/grum-jarvis/actions/runs/1')).toBe(false);
+    expect(isAllowedApkUrl(APK.replace('.apk', '.zip'))).toBe(false);
+    expect(isAllowedApkUrl('https://github.com/tenhsy-max/grum-jarvis/releases/download/v1/../x.apk')).toBe(false);
+    expect(isAllowedApkUrl('https://github.com/tenhsy-max/grum-jarvis/releases/download/v1/sub/x.apk')).toBe(false);
+    expect(isAllowedApkUrl(`${APK}?token=1`)).toBe(false);
+    expect(isAllowedApkUrl(undefined)).toBe(false);
+    expect(isAllowedApkUrl('')).toBe(false);
+  });
+
+  it('finds the .apk asset in a release and marks it available for one-tap update', async () => {
+    const f = vi.fn(async () =>
+      json({
+        tag_name: 'v1.0.6',
+        html_url: 'https://github.com/tenhsy-max/grum-jarvis/releases/tag/v1.0.6',
+        published_at: '2026-12-25T03:00:00Z',
+        assets: [
+          { name: 'notes.txt', browser_download_url: 'https://github.com/tenhsy-max/grum-jarvis/releases/download/v1.0.6/notes.txt' },
+          { name: 'grum-jarvis-1.0.6.apk', browser_download_url: APK },
+        ],
+      }),
+    );
+    const r = await checkForUpdate({ fetch: f as unknown as typeof fetch, env: { VITE_APP_VERSION: '1.0.4', VITE_APP_COMMIT: '' } });
+    expect(r).toMatchObject({ ok: true, available: true, latest: { source: 'release', version: '1.0.6', apkUrl: APK } });
+    expect(canInAppUpdate(r)).toBe(true);
+  });
+
+  it('ignores disallowed or missing apk assets so the UI falls back to the download page', async () => {
+    expect(findApkAsset({ assets: [{ browser_download_url: 'https://evil.example.com/x.apk' }] })).toBeUndefined();
+    expect(findApkAsset({ assets: [] })).toBeUndefined();
+    expect(findApkAsset(null)).toBeUndefined();
+    const f = vi.fn(async () =>
+      json({ tag_name: 'v1.0.6', html_url: 'u', published_at: '2026-12-25T03:00:00Z', assets: [{ name: 'x.zip', browser_download_url: 'https://github.com/tenhsy-max/grum-jarvis/releases/download/v1.0.6/x.zip' }] }),
+    );
+    const r = await checkForUpdate({ fetch: f as unknown as typeof fetch, env: { VITE_APP_VERSION: '1.0.4' } });
+    expect(r.ok && r.latest.apkUrl).toBeUndefined();
+    expect(canInAppUpdate(r)).toBe(false);
+    // 워크플로(액션 페이지) 폴백에는 apkUrl 이 없다 → 브라우저 다운로드 안내
+    expect(canInAppUpdate({ ok: true, available: true, current: { version: '1', commit: '' }, latest: { source: 'workflow', version: '빌드 #1', commit: 'a', date: '', url: DOWNLOAD_PAGE } })).toBe(false);
+  });
+
+  it('calls the native plugin with the url, file name and progress channel', async () => {
+    const call = vi.fn(async () => ({ ok: true, bytes: 123456 }));
+    let channel: { onmessage: ((m: unknown) => void) | null } | null = null;
+    const progress: number[] = [];
+    const r = await installApkUpdate(APK, {
+      android: true,
+      call,
+      onProgress: (p) => progress.push(p.percent),
+      makeChannel: () => (channel = { onmessage: null }),
+    });
+    expect(r).toEqual({ ok: true, bytes: 123456 });
+    expect(call).toHaveBeenCalledTimes(1);
+    const [cmd, args] = call.mock.calls[0] as unknown as [string, Record<string, unknown>];
+    expect(cmd).toBe('plugin:ultronupdate|downloadAndInstall');
+    expect(args.url).toBe(APK);
+    expect(args.fileName).toBe('grum-jarvis-1.0.6.apk');
+    expect(args.onProgress).toBe(channel);
+    channel!.onmessage?.({ downloaded: 50, total: 100, percent: 50 });
+    channel!.onmessage?.({ downloaded: 100, total: 100, percent: 100 });
+    channel!.onmessage?.({ nonsense: true });
+    expect(progress).toEqual([50, 100]);
+  });
+
+  it('passes back the permission and error guidance in Korean without throwing', async () => {
+    const needPerm = vi.fn(async () => ({ ok: false, needPermission: true, error: '알 수 없는 앱 설치 허용을 켜 주세요.' }));
+    await expect(installApkUpdate(APK, { android: true, call: needPerm })).resolves.toEqual({
+      ok: false,
+      needPermission: true,
+      message: '알 수 없는 앱 설치 허용을 켜 주세요.',
+    });
+    const failed = vi.fn(async () => ({ ok: false, error: '다운로드가 잠시 막혔어요(429).' }));
+    await expect(installApkUpdate(APK, { android: true, call: failed })).resolves.toMatchObject({ ok: false, needPermission: false });
+    const broken = vi.fn(async () => {
+      throw new Error('no plugin');
+    });
+    await expect(installApkUpdate(APK, { android: true, call: broken })).resolves.toMatchObject({ ok: false, message: expect.stringContaining('다운로드 페이지') });
+    // 허용되지 않은 주소·안드로이드 앱이 아니면 플러그인을 부르지 않는다
+    const never = vi.fn(async () => ({ ok: true }));
+    await expect(installApkUpdate('https://evil.example.com/x.apk', { android: true, call: never })).resolves.toMatchObject({ ok: false });
+    await expect(installApkUpdate(APK, { android: false, call: never })).resolves.toMatchObject({ ok: false, message: expect.stringContaining('안드로이드') });
+    expect(never).not.toHaveBeenCalled();
   });
 });

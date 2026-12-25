@@ -5,7 +5,8 @@ import { BookOpen, ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { cameraCommand, checkLink, fetchHistory, hub, hushNative, isSynced, listenOnce, loadLink, logTurn, onPhone, orbCommand, saveLink, shownLook, speakNative, stopNative, takeLaunchListen, ttsErrorMessage, withImage, type Cam, type OrbOverlay, type PhoneLink } from '../lib/phone';
 import { SCREEN_DEFAULT_QUESTION, SCREEN_IMAGE_NOTE, SCREEN_SYSTEM_NOTE, clearScreenShot, markScreenUsed, peekScreenShot, recaptureScreen, screenAskText, screenWhy, setScreenShot, takeScreenLaunch } from '../lib/screenVision';
-import { checkForUpdate, currentVersionLabel, openDownloadPage, updateStatusText, type UpdateResult } from '../lib/appUpdate';
+import { checkForUpdate, currentVersionLabel, installApkUpdate, canInAppUpdate, openDownloadPage, updateStatusText, type UpdateResult } from '../lib/appUpdate';
+import { syncLiveClover } from '../lib/liveScreen';
 import { quickCommand, nowContext } from '../lib/quickCommands';
 import { PROBLEM_SOLVE_PROMPT, problemDisplay, problemSpeech } from '../lib/problemSolve';
 import { checkWorker, clockLabel, loadWorker, saveWorker, type WorkerInfo } from '../lib/grumWorker';
@@ -350,6 +351,12 @@ export function UltronPage() {
   // Phone app: 'synced' = the PC answers (its brain, voice, history); else 'standalone'.
   const [link, setLinkState] = useState<'pc' | 'synced' | 'standalone'>(onPhone() ? 'standalone' : 'pc');
   const [phoneLink, setPhoneLink] = useState<PhoneLink>(loadLink);
+  // 바탕화면 오브의 실시간 풀이·설명(Kotlin)이 같은 구름(clover) 연결을 쓰도록 앱 설정의 주소·열쇠를 넘긴다.
+  // (열쇠는 이 invoke 인자로만 가고 화면·로그에는 쓰지 않는다. 구름 연결이 아니면 네이티브 저장을 비운다.)
+  useEffect(() => {
+    if (!onPhone()) return;
+    void syncLiveClover(phoneLink);
+  }, [phoneLink]);
   const [pairing, setPairing] = useState<{ key: string; address: string | null } | null>(null);
   const relink = useCallback(async () => {
     const ok = await checkLink();
@@ -460,12 +467,32 @@ export function UltronPage() {
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateResult | null>(null);
   const [updateOpened, setUpdateOpened] = useState(false);
+  // v5 원탭 인앱 업데이트: 릴리스에 .apk 자산이 있으면 앱 안에서 내려받아 안드로이드 설치 창을 바로 연다.
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updatePercent, setUpdatePercent] = useState<number | null>(null);
+  const [updateInstallMsg, setUpdateInstallMsg] = useState('');
   const checkAppUpdate = useCallback(async () => {
     setUpdateChecking(true);
     setUpdateOpened(false);
+    setUpdateInstallMsg('');
+    setUpdatePercent(null);
     setUpdateResult(await checkForUpdate());
     setUpdateChecking(false);
   }, []);
+  const installAppUpdateNow = useCallback(async () => {
+    if (!updateResult || !updateResult.ok || !updateResult.latest.apkUrl) return;
+    setUpdateInstalling(true);
+    setUpdatePercent(null);
+    setUpdateInstallMsg('');
+    const r = await installApkUpdate(updateResult.latest.apkUrl, { onProgress: (p) => setUpdatePercent(p.percent) });
+    setUpdateInstalling(false);
+    if (r.ok) {
+      setUpdateInstallMsg('내려받았어요. 안드로이드 설치 창에서 "설치"를 눌러 주세요.');
+    } else {
+      setUpdatePercent(null);
+      setUpdateInstallMsg(r.message);
+    }
+  }, [updateResult]);
   const checkWorkerNow = useCallback(async () => {
     setWorkerChecking(true);
     const r = await checkWorker(worker.url);
@@ -1396,6 +1423,20 @@ export function UltronPage() {
       if (dead || document.hidden) return;
       const got = await takeScreenLaunch();
       if (dead || !got) return;
+      // v5 실시간 풀이: 오브 말풍선의 '앱에서 크게'로 넘어온 답을 앱 대화에 그대로 이어 보여 준다.
+      if (got.live) {
+        const live = got.live;
+        if (live.mode === 'solve') toggleSolve(true);
+        if (live.image) {
+          const shot = setScreenShot({ image: live.image });
+          if (shot) setScreenShotActive(true);
+        }
+        setScreenBusy(false);
+        say({ role: 'system', text: live.mode === 'solve' ? '오브에서 푼 화면 풀이를 가져왔어요.' : '오브에서 본 화면 설명을 가져왔어요.' });
+        if (live.question) say({ role: 'user', text: live.question });
+        say({ role: 'ultron', text: live.answer, rich: live.mode === 'solve' });
+        return;
+      }
       if (got.solve) toggleSolve(true);
       if (got.image) {
         const shot = setScreenShot({ image: got.image, width: got.width, height: got.height });
@@ -2437,6 +2478,20 @@ export function UltronPage() {
                 {updateResult && (
                   <p className="jv-hint" role="status">
                     {updateStatusText(updateResult)}
+                  </p>
+                )}
+                {canInAppUpdate(updateResult) && (
+                  <button className="jv-reset" onClick={() => void installAppUpdateNow()} disabled={updateInstalling}>
+                    {updateInstalling
+                      ? updatePercent !== null && updatePercent >= 0
+                        ? `내려받는 중… ${updatePercent}%`
+                        : '내려받는 중…'
+                      : '지금 업데이트 (앱 안에서 설치)'}
+                  </button>
+                )}
+                {updateInstallMsg && (
+                  <p className="jv-hint" role="status">
+                    {updateInstallMsg}
                   </p>
                 )}
                 <button

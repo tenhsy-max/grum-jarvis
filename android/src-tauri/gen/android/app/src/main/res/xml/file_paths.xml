@@ -2,4 +2,6 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
   <external-path name="my_images" path="." />
   <cache-path name="my_cache_images" path="." />
+  <!-- 원탭 인앱 업데이트: cacheDir/update/<파일>.apk 를 FileProvider 로 설치 창에 건넨다 -->
+  <files-path name="grum_files" path="." />
 </paths>

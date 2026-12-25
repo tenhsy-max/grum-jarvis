@@ -20,9 +20,13 @@ class MainActivity : TauriActivity() {
     /** 오브 메뉴의 '문제 풀이'로 앱을 열 때 쓰는 extra */
     const val EXTRA_SOLVE = "grum_solve"
 
+    /** v5: 오브 말풍선의 '앱에서 크게'로 앱 대화를 열 때 쓰는 extra (LiveRelay.pending 에 답이 있다) */
+    const val EXTRA_LIVE = "grum_live"
+
     @Volatile private var pendingListen = false
     @Volatile private var pendingScreen = false
     @Volatile private var pendingSolve = false
+    @Volatile private var pendingLive = false
 
     /** 지금 듣는 중인지 (퀵타일·오브 표시용) */
     @Volatile var listening = false
@@ -61,6 +65,17 @@ class MainActivity : TauriActivity() {
       return v
     }
 
+    /** 오브의 실시간 풀이 답을 앱 대화로 가져왔다고 알린다. HUD 가 plugin:ultronscreen|take 로 꺼내 간다. */
+    fun askLive() {
+      pendingLive = true
+    }
+
+    fun takePendingLive(): Boolean {
+      val v = pendingLive
+      pendingLive = false
+      return v
+    }
+
     private fun readIntent(intent: Intent?) {
       if (intent == null) return
       if (intent.getBooleanExtra(EXTRA_LISTEN, false)) {
@@ -74,6 +89,10 @@ class MainActivity : TauriActivity() {
       if (intent.getBooleanExtra(EXTRA_SOLVE, false)) {
         askSolve()
         intent.removeExtra(EXTRA_SOLVE)
+      }
+      if (intent.getBooleanExtra(EXTRA_LIVE, false)) {
+        askLive()
+        intent.removeExtra(EXTRA_LIVE)
       }
     }
   }

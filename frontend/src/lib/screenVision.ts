@@ -35,7 +35,13 @@ export type ScreenCaptureOutcome =
   | { ok: true; image: string; width: number; height: number; bytes: number }
   | { ok: false; error: string; needPermission?: boolean };
 
-export type ScreenLaunch = { image?: string; width?: number; height?: number; bytes?: number; error?: string; solve?: boolean };
+export type ScreenLaunch = { image?: string; width?: number; height?: number; bytes?: number; error?: string; solve?: boolean; live?: ScreenLive };
+
+/**
+ * v5 실시간 풀이: 오브 말풍선의 '앱에서 크게'로 넘어온 답 — 지금 앱 대화에 그대로 이어 보여 준다.
+ * (mode: 'solve' | 'explain', question: 이어 묻기 질문 또는 '', answer: 답 전문, image?: 그 화면 사진)
+ */
+export type ScreenLive = { mode: string; question: string; answer: string; image?: string };
 
 type InvokeFn = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 type InvokeResult = Record<string, unknown> | null | undefined;
@@ -110,9 +116,19 @@ export async function takeScreenLaunch(call: InvokeFn = invoke as unknown as Inv
   try {
     const r = (await call('plugin:ultronscreen|take')) as InvokeResult;
     if (!r) return null;
-    const has = typeof r.image === 'string' || typeof r.error === 'string' || r.solve === true;
+    let live: ScreenLive | undefined;
+    const lr = r.live as Record<string, unknown> | undefined;
+    if (lr && typeof lr.answer === 'string') {
+      live = {
+        mode: typeof lr.mode === 'string' && lr.mode ? lr.mode : 'explain',
+        question: typeof lr.question === 'string' ? lr.question : '',
+        answer: lr.answer,
+        image: typeof lr.image === 'string' ? lr.image : undefined,
+      };
+    }
+    const has = typeof r.image === 'string' || typeof r.error === 'string' || r.solve === true || !!live;
     if (!has) return null;
-    return {
+    const out: ScreenLaunch = {
       image: typeof r.image === 'string' ? r.image : undefined,
       width: Number(r.width) || undefined,
       height: Number(r.height) || undefined,
@@ -120,6 +136,8 @@ export async function takeScreenLaunch(call: InvokeFn = invoke as unknown as Inv
       error: typeof r.error === 'string' ? r.error : undefined,
       solve: r.solve === true,
     };
+    if (live) out.live = live;
+    return out;
   } catch {
     return null;
   }

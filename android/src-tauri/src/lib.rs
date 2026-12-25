@@ -59,6 +59,17 @@ fn screen<R: Runtime>() -> TauriPlugin<R> {
         .build()
 }
 
+/// 원탭 인앱 업데이트: 공개 릴리스 APK를 내려받아 시스템 설치 창을 연다 (AppUpdatePlugin.kt).
+fn update<R: Runtime>() -> TauriPlugin<R> {
+    Builder::new("ultronupdate")
+        .setup(|_app, _api| {
+            #[cfg(target_os = "android")]
+            _api.register_android_plugin("com.ultron.phone", "AppUpdatePlugin")?;
+            Ok(())
+        })
+        .build()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -67,6 +78,7 @@ pub fn run() {
         .plugin(pilot())
         .plugin(command())
         .plugin(screen())
+        .plugin(update())
         .run(tauri::generate_context!())
         .expect("error while running Ultron");
 }

@@ -185,6 +185,16 @@ export async function speakNative(text: string, lang: string, opts: { rate?: num
   await invoke('plugin:ultronvoice|speak', { text, lang, rate: opts.rate ?? 1, pitch: opts.pitch ?? 1 });
 }
 
+/** A short Korean hint for a phone TTS failure (VoicePlugin already sends Korean; Tauri errors are English). */
+export function ttsErrorMessage(err: unknown): string {
+  const raw = (typeof err === 'string' ? err : ((err as { message?: string } | null)?.message ?? String(err ?? ''))).trim();
+  if (/not ready/i.test(raw)) return '음성(TTS)이 아직 준비되지 않았어요. 잠시 후 다시 말해 보세요.';
+  if (/LANG_MISSING_DATA|LANG_NOT_SUPPORTED|missing data|not supported/i.test(raw))
+    return '이 휴대폰에 이 언어의 음성이 설치돼 있지 않아요. Android 설정 → 텍스트 음성 변환에서 음성 데이터를 설치해 주세요.';
+  if (/plugin|ultronvoice|not found/i.test(raw)) return '음성 플러그인을 찾을 수 없어요. 앱을 완전히 껐다가 다시 열어 주세요.';
+  return raw || '음성을 재생하지 못했어요.';
+}
+
 /** Stop the voice only (barge-in / interrupting a reply): the ear keeps listening. */
 export function hushNative(): void {
   void invoke('plugin:ultronvoice|hush').catch(() => undefined);

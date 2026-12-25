@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cameraCommand, isBlack, shownLook, withImage } from './phone';
+import { cameraCommand, isBlack, shownLook, ttsErrorMessage, withImage } from './phone';
 
 describe('cameraCommand', () => {
   it.each([
@@ -49,4 +49,14 @@ it('draws the orb until the humanoid can be seen, and in the camera view', () =>
   expect(shownLook('humanoid', true, false)).toBe('humanoid');
   expect(shownLook('humanoid', true, true)).toBe('orb');
   expect(shownLook('orb', true, false)).toBe('orb');
+});
+
+describe('ttsErrorMessage', () => {
+  it('turns VoicePlugin/Tauri TTS failures into short Korean hints', () => {
+    expect(ttsErrorMessage('Text-to-speech is not ready')).toContain('아직 준비되지 않았어요');
+    expect(ttsErrorMessage(new Error('LANG_MISSING_DATA'))).toContain('음성이 설치돼 있지 않아요');
+    expect(ttsErrorMessage('plugin ultronvoice not found')).toContain('음성 플러그인');
+    expect(ttsErrorMessage('이 휴대폰에 한국어 음성이 설치돼 있지 않아요.')).toBe('이 휴대폰에 한국어 음성이 설치돼 있지 않아요.');
+    expect(ttsErrorMessage('')).toContain('재생하지 못했어요');
+  });
 });

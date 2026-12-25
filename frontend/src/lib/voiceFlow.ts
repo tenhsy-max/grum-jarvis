@@ -21,6 +21,9 @@ export const STOP_WORDS =
 export const WAKE_WORDS = '(ultron|ultrons|ultran|altron|alltron|all tron|ul tron|ultra on|구름아|구름|자비스)';
 export const WAKE_RE = new RegExp(`(?:^|\\s)${WAKE_WORDS}(?=\\s|[,!?.]|$)`, 'i');
 
+/** Letters or digits in any script (Korean, Hindi, Latin, …): punctuation or emoji alone is not speech. */
+export const hasSpeech = (text: string): boolean => /[\p{L}\p{N}]/u.test(text);
+
 /** Cut the wake word off the front of what was heard. */
 export function stripWake(said: string): string {
   return said.replace(new RegExp(`^.*?${WAKE_WORDS}[,.!?]?\\s*`, 'i'), '') || 'Yes?';

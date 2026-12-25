@@ -3,6 +3,7 @@ package com.ultron.phone
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.media.AudioAttributes
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -71,19 +72,61 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
     private var disconnects = 0 // error 11s in a row, without a sentence in between
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var ttsInitFailed = false
+    private var ttsInitError: String? = null
+    private val ui = Handler(Looper.getMainLooper())
     private val speaking = ConcurrentHashMap<String, Invoke>()
 
     override fun load(webView: WebView) {
         tts = TextToSpeech(activity) { status ->
-            ttsReady = status == TextToSpeech.SUCCESS
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(id: String) {}
-                override fun onDone(id: String) { speaking.remove(id)?.resolve() }
-                @Deprecated("Deprecated in Java")
-                override fun onError(id: String) { speaking.remove(id)?.resolve() }
-                override fun onStop(id: String, interrupted: Boolean) { speaking.remove(id)?.resolve() }
-            })
+            if (status != TextToSpeech.SUCCESS) {
+                ttsReady = false
+                ttsInitFailed = true
+                ttsInitError = "이 휴대폰의 음성 합성(TTS)을 켤 수 없어요. Android 설정 → 텍스트 음성 변환에서 엔진을 켜 주세요."
+                return@TextToSpeech
+            }
+            ttsReady = true
+            tts?.let { t ->
+                // Speak through the media stream as speech, not as a ringtone or alarm.
+                t.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                // Korean is the app's default: aim the engine at ko-KR as soon as it is up.
+                applyLanguage(t, "ko-KR")
+                t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(id: String) {}
+                    override fun onDone(id: String) { speaking.remove(id)?.resolve() }
+                    override fun onError(id: String, errorCode: Int) { speaking.remove(id)?.reject(onErrorText(errorCode)) }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(id: String) { speaking.remove(id)?.reject(onErrorText(TextToSpeech.ERROR)) }
+                    override fun onStop(id: String, interrupted: Boolean) { speaking.remove(id)?.resolve() }
+                })
+            }
         }
+    }
+
+    private fun onErrorText(code: Int) = "음성(TTS)을 재생하지 못했어요 (오류 $code)."
+
+    private fun langAvailable(result: Int): Boolean =
+        result != TextToSpeech.LANG_MISSING_DATA && result != TextToSpeech.LANG_NOT_SUPPORTED
+
+    /**
+     * Makes `t` speak `lang` (ko-KR, en-US, …). Returns null when the phone has that
+     * language, or a short Korean message telling the user what to install.
+     */
+    private fun applyLanguage(t: TextToSpeech, lang: String): String? {
+        val locale = Locale.forLanguageTag(lang.ifBlank { "ko-KR" })
+        if (langAvailable(t.setLanguage(locale))) return null
+        // Some engines only offer a regional voice (e.g. ko_KR): pick it from the engine's voice list.
+        val voices = try { t.voices } catch (_: Exception) { null }
+        val voice = voices?.firstOrNull { it.locale.language.equals(locale.language, true) && it.locale.country.equals(locale.country, true) }
+            ?: voices?.firstOrNull { it.locale.language.equals(locale.language, true) }
+        if (voice != null && t.setVoice(voice) == TextToSpeech.SUCCESS && langAvailable(t.setLanguage(voice.locale))) return null
+        val name = if (locale.language == "ko") "한국어" else locale.getDisplayName(locale)
+        return "이 휴대폰에 $name 음성이 설치돼 있지 않아요. Android 설정 → 텍스트 음성 변환에서 음성 데이터를 설치해 주세요."
     }
 
     @Command
@@ -189,18 +232,36 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun speak(invoke: Invoke) {
         val args = invoke.parseArgs(SpeakArgs::class.java)
+        speakWhenReady(invoke, args, 0)
+    }
+
+    /** The engine starts a moment after the app opens: wait briefly instead of failing at once. */
+    private fun speakWhenReady(invoke: Invoke, args: SpeakArgs, attempt: Int) {
         val t = tts
         if (t == null || !ttsReady) {
-            invoke.reject("Text-to-speech is not ready")
+            if (!ttsInitFailed && attempt < 30) {
+                ui.postDelayed({ speakWhenReady(invoke, args, attempt + 1) }, 100)
+                return
+            }
+            invoke.reject(ttsInitError ?: "음성(TTS)이 아직 준비되지 않았어요. 잠시 후 다시 말해 보세요.")
             return
         }
-        t.language = Locale.forLanguageTag(args.lang)
+        val text = args.text.trim()
+        if (text.isEmpty()) {
+            invoke.resolve()
+            return
+        }
+        applyLanguage(t, args.lang)?.let {
+            invoke.reject(it)
+            return
+        }
         // Voice attributes from Settings: clamp to what Android TTS accepts.
         t.setSpeechRate(args.rate.coerceIn(0.5f, 2.0f))
         t.setPitch(args.pitch.coerceIn(0.5f, 2.0f))
         val id = UUID.randomUUID().toString()
         speaking[id] = invoke
-        t.speak(args.text, TextToSpeech.QUEUE_ADD, null, id)
+        val result = t.speak(text.take(3500), TextToSpeech.QUEUE_ADD, null, id)
+        if (result == TextToSpeech.ERROR) speaking.remove(id)?.reject(onErrorText(result))
     }
 
     /** Stop the voice only (barge-in): the recognizer keeps listening to the new sentence. */

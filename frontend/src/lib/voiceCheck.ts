@@ -62,10 +62,16 @@ export async function isOwnerBlob(blob: Blob): Promise<Verdict> {
 /** What the window shows for an utterance it didn't act on. */
 export function ignoredNote(said: string, v: Verdict): string {
   return v.short
-    ? `Didn't act on “${said}”: too short to tell it's you. Say a bit more, like “yes, please, Ultron” or “no, cancel that”, or type it.`
-    : `Ignored “${said}” (not your voice).`;
+    ? `“${said}”은(는) 너무 짧아서 당신 목소리인지 알 수 없었어요. “네, 구름아”나 “아니요, 취소해”처럼 조금 더 길게 말하거나 글로 입력해 주세요.`
+    : `“${said}”은(는) 당신 목소리로 들리지 않아서 넘겼어요.`;
 }
+
+const SHORT_NOTE_MARK = '너무 짧아서 당신 목소리인지 알 수 없었어요';
+const NOT_OWNER_SUFFIX = '당신 목소리로 들리지 않아서 넘겼어요.';
 
 /** Is this system line one of ignoredNote's? The transcript hides other system lines. */
 export const isIgnoredNote = (text: string): boolean =>
-  text.startsWith('Didn\'t act on “') || text.endsWith('(not your voice).');
+  text.startsWith('Didn\'t act on “') ||
+  text.endsWith('(not your voice).') ||
+  text.includes(SHORT_NOTE_MARK) ||
+  text.endsWith(NOT_OWNER_SUFFIX);

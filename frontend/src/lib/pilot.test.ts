@@ -11,7 +11,8 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 import { loadLink } from './phone';
-import { fly, pilotRoutes } from './pilot';
+import { CLOVER_BASE } from './brain';
+import { fly, pilotReady, pilotRoutes } from './pilot';
 
 const NV = `nvapi-${'a'.repeat(40)}`;
 const link = { ...loadLink(), nvidia: NV, gemmaFirst: true };
@@ -25,10 +26,20 @@ it('hands the request and only cloud AIs to the phone', async () => {
   expect(native.calls[0]).toMatchObject(['plugin:ultronpilot|fly', { request: 'set an alarm' }]);
 });
 
-it('says what is missing', async () => {
+it('says what is missing, in Korean', async () => {
   native.calls.length = 0;
-  expect(await fly('x', { ...link, nvidia: '' }, new AbortController().signal)).toContain('AI key');
+  expect(await fly('x', { ...link, nvidia: '' }, new AbortController().signal)).toContain('AI 키');
   expect(native.calls).toEqual([]);
   native.fail = true;
-  expect(await fly('x', link, new AbortController().signal)).toContain('switched off');
+  expect(await fly('x', link, new AbortController().signal)).toContain('꺼져 있어요');
+});
+
+it('does not hand the 구름(clover) chat bridge to Pilot, and says why in Korean', async () => {
+  native.calls.length = 0;
+  native.fail = false;
+  const clover = { ...loadLink(), nvidia: '', cloudBase: CLOVER_BASE, cloudKey: `gk_${'b'.repeat(40)}` };
+  expect(pilotRoutes(clover, {})).toEqual([]);
+  expect(pilotReady(clover, {}).why).toContain('구름(clover)');
+  expect(await fly('x', clover, new AbortController().signal)).toContain('설정 → 내 AI 키');
+  expect(native.calls).toEqual([]);
 });

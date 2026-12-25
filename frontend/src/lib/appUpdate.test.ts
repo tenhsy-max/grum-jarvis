@@ -5,6 +5,7 @@ import {
   GRUM_REPO,
   canInAppUpdate,
   checkForUpdate,
+  compareReleaseVersion,
   compareVersions,
   currentBuild,
   currentVersionLabel,
@@ -12,8 +13,10 @@ import {
   installApkUpdate,
   isAllowedApkUrl,
   kstDate,
+  parseVersionTag,
   sameCommit,
   updateStatusText,
+  versionLabel,
 } from './appUpdate';
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
@@ -23,11 +26,29 @@ const WORKFLOW_URL = `https://api.github.com/repos/${GRUM_REPO}/actions/workflow
 const RELEASE_URL = `https://api.github.com/repos/${GRUM_REPO}/releases/latest`;
 
 describe('build info & helpers', () => {
-  it('reads VITE_APP_VERSION / VITE_APP_COMMIT with safe defaults', () => {
-    expect(currentBuild({ VITE_APP_VERSION: '1.2.3', VITE_APP_COMMIT: 'abc1234' })).toEqual({ version: '1.2.3', commit: 'abc1234' });
-    expect(currentBuild({})).toEqual({ version: '1.0.4', commit: '' });
-    expect(currentVersionLabel({ version: '1.0.4', commit: 'abcdef123456' })).toBe('v1.0.4 · abcdef1');
-    expect(currentVersionLabel({ version: '1.0.4', commit: '' })).toBe('v1.0.4');
+  it('reads VITE_APP_VERSION / VITE_APP_COMMIT / VITE_APP_BUILD with safe defaults', () => {
+    expect(currentBuild({ VITE_APP_VERSION: '1.2.3', VITE_APP_COMMIT: 'abc1234', VITE_APP_BUILD: '12' })).toEqual({ version: '1.2.3', commit: 'abc1234', build: '12' });
+    expect(currentBuild({ VITE_APP_VERSION: '1.2.3', VITE_APP_COMMIT: 'abc1234' })).toEqual({ version: '1.2.3', commit: 'abc1234', build: '' });
+    expect(currentBuild({})).toEqual({ version: '1.0.4', commit: '', build: '' });
+    expect(currentVersionLabel({ version: '1.0.4', commit: 'abcdef123456', build: '' })).toBe('v1.0.4 · abcdef1');
+    expect(currentVersionLabel({ version: '1.0.4', commit: '', build: '' })).toBe('v1.0.4');
+    expect(currentVersionLabel({ version: '1.0.4', commit: 'abcdef123456', build: '12' })).toBe('v1.0.4 (빌드 12) · abcdef1');
+    expect(currentVersionLabel({ version: '1.0.4', commit: '', build: '12' })).toBe('v1.0.4 (빌드 12)');
+  });
+
+  it('parses release tags with a build number and labels them nicely', () => {
+    expect(parseVersionTag('v1.0.4-b12')).toEqual({ base: '1.0.4', build: 12 });
+    expect(parseVersionTag('1.0.4-b12')).toEqual({ base: '1.0.4', build: 12 });
+    expect(parseVersionTag('v1.0.5')).toEqual({ base: '1.0.5', build: null });
+    expect(versionLabel('1.0.4-b12')).toBe('v1.0.4 · 빌드 12');
+    expect(versionLabel('v1.0.6')).toBe('v1.0.6');
+    expect(versionLabel('빌드 #12')).toBe('빌드 #12');
+    const cur = (version: string, build: string) => ({ version, commit: '', build });
+    expect(compareReleaseVersion('1.0.4-b12', cur('1.0.4', '12'))).toBe(0);
+    expect(compareReleaseVersion('1.0.4-b13', cur('1.0.4', '12'))).toBe(1);
+    expect(compareReleaseVersion('1.0.4-b12', cur('1.0.4', ''))).toBe(1);
+    expect(compareReleaseVersion('1.0.5-b1', cur('1.0.4', '99'))).toBe(1);
+    expect(compareReleaseVersion('1.0.4', cur('1.0.4', '12'))).toBe(-1);
   });
 
   it('compares versions and commits', () => {
@@ -66,14 +87,76 @@ describe('checkForUpdate', () => {
       current: { version: '1.0.4' },
       latest: { source: 'release', version: '1.0.6', commit: '', date: '2026-12-25T03:00:00Z' },
     });
-    if (r.ok) expect(updateStatusText(r)).toContain('새 버전이 있어요: 1.0.6');
+    if (r.ok) expect(updateStatusText(r)).toContain('새 버전이 있어요: v1.0.6');
   });
 
   it('says up to date when the release is not newer', async () => {
     const f = vi.fn(async (_url: string) => json({ tag_name: 'v1.0.4', html_url: 'u', published_at: '2026-12-20T03:00:00Z' }));
     const r = await checkForUpdate({ fetch: f as unknown as typeof fetch, env: { VITE_APP_VERSION: '1.0.4' } });
     expect(r).toMatchObject({ ok: true, available: false });
-    if (r.ok) expect(updateStatusText(r)).toContain('지금 최신이에요');
+    if (r.ok) expect(updateStatusText(r)).toContain('최신 버전이에요');
+  });
+
+  it('treats the installed build as up to date when the release tag has the same build number (v1.0.4-b12 vs 1.0.4 + build 12)', async () => {
+    const f = vi.fn(async () =>
+      json({
+        tag_name: 'v1.0.4-b12',
+        html_url: 'https://github.com/tenhsy-max/grum-jarvis/releases/tag/v1.0.4-b12',
+        published_at: '2026-12-25T08:51:55Z',
+        target_commitish: 'main',
+        assets: [{ name: 'x.apk', browser_download_url: 'https://github.com/tenhsy-max/grum-jarvis/releases/download/v1.0.4-b12/x.apk' }],
+      }),
+    );
+    const r = await checkForUpdate({
+      fetch: f as unknown as typeof fetch,
+      env: { VITE_APP_VERSION: '1.0.4', VITE_APP_COMMIT: 'abcdef1234567', VITE_APP_BUILD: '12' },
+    });
+    expect(r).toMatchObject({ ok: true, available: false, current: { version: '1.0.4', build: '12' }, latest: { source: 'release', version: '1.0.4-b12' } });
+    if (r.ok) expect(updateStatusText(r)).toContain('지금 최신 버전이에요 (v1.0.4 · 빌드 12');
+    expect(canInAppUpdate(r)).toBe(false);
+  });
+
+  it('offers the update when the release has a newer build number (v1.0.4-b13 vs 1.0.4 + build 12)', async () => {
+    const f = vi.fn(async () => json({ tag_name: 'v1.0.4-b13', html_url: 'u', published_at: '2026-12-25T09:00:00Z', target_commitish: 'main' }));
+    const r = await checkForUpdate({
+      fetch: f as unknown as typeof fetch,
+      env: { VITE_APP_VERSION: '1.0.4', VITE_APP_COMMIT: 'abcdef1234567', VITE_APP_BUILD: '12' },
+    });
+    expect(r).toMatchObject({ ok: true, available: true, latest: { source: 'release', version: '1.0.4-b13' } });
+    if (r.ok) expect(updateStatusText(r)).toContain('새 버전이 있어요: v1.0.4 · 빌드 13');
+  });
+
+  it('offers the update for an old APK without build info (v1.0.4-b12 vs 1.0.4 + build empty)', async () => {
+    const f = vi.fn(async () => json({ tag_name: 'v1.0.4-b12', html_url: 'u', published_at: '2026-12-25T08:51:55Z', target_commitish: 'main' }));
+    const r = await checkForUpdate({
+      fetch: f as unknown as typeof fetch,
+      env: { VITE_APP_VERSION: '1.0.4', VITE_APP_COMMIT: '937688d1234567', VITE_APP_BUILD: '' },
+    });
+    expect(r).toMatchObject({ ok: true, available: true });
+  });
+
+  it('offers the update when the base version is newer even with an older build number (v1.0.5-b1 vs 1.0.4 + build 99)', async () => {
+    const f = vi.fn(async () => json({ tag_name: 'v1.0.5-b1', html_url: 'u', published_at: '2026-12-25T09:00:00Z', target_commitish: 'main' }));
+    const r = await checkForUpdate({
+      fetch: f as unknown as typeof fetch,
+      env: { VITE_APP_VERSION: '1.0.4', VITE_APP_COMMIT: 'abcdef1234567', VITE_APP_BUILD: '99' },
+    });
+    expect(r).toMatchObject({ ok: true, available: true });
+  });
+
+  it('uses target_commitish safely: the same commit is up to date, another commit with a newer build is an update', async () => {
+    const sha = 'abcdef1234567890abcdef1234567890abcdef12';
+    const rel = (tag: string, target: string) =>
+      vi.fn(async () => json({ tag_name: tag, html_url: 'u', published_at: '2026-12-25T09:00:00Z', target_commitish: target }));
+    const env = { VITE_APP_VERSION: '1.0.4', VITE_APP_COMMIT: sha.slice(0, 7), VITE_APP_BUILD: '12' };
+    // 같은 커밋이면 최신 버전으로 판정
+    expect(await checkForUpdate({ fetch: rel('v1.0.4-b13', sha) as unknown as typeof fetch, env })).toMatchObject({ ok: true, available: false });
+    // 다른 커밋에서 만든 새 빌드면 업데이트
+    expect(await checkForUpdate({ fetch: rel('v1.0.4-b13', 'fedcba9876543210fedcba9876543210fedcba98') as unknown as typeof fetch, env })).toMatchObject({ ok: true, available: true });
+    // 빌드 번호 비교가 최우선: 빌드 번호가 같으면 커밋이 달라도 최신
+    expect(await checkForUpdate({ fetch: rel('v1.0.4-b12', 'fedcba9876543210fedcba9876543210fedcba98') as unknown as typeof fetch, env })).toMatchObject({ ok: true, available: false });
+    // target_commitish 가 브랜치 이름(main)이면 커밋 비교에 쓰지 않고 빌드 번호로만 판정
+    expect(await checkForUpdate({ fetch: rel('v1.0.4-b12', 'main') as unknown as typeof fetch, env })).toMatchObject({ ok: true, available: false });
   });
 
   it('falls back to the latest successful android-apk.yml run when there is no release', async () => {
@@ -210,7 +293,7 @@ describe('in-app update (v5 원탭 업데이트)', () => {
     expect(r.ok && r.latest.apkUrl).toBeUndefined();
     expect(canInAppUpdate(r)).toBe(false);
     // 워크플로(액션 페이지) 폴백에는 apkUrl 이 없다 → 브라우저 다운로드 안내
-    expect(canInAppUpdate({ ok: true, available: true, current: { version: '1', commit: '' }, latest: { source: 'workflow', version: '빌드 #1', commit: 'a', date: '', url: DOWNLOAD_PAGE } })).toBe(false);
+    expect(canInAppUpdate({ ok: true, available: true, current: { version: '1', commit: '', build: '' }, latest: { source: 'workflow', version: '빌드 #1', commit: 'a', date: '', url: DOWNLOAD_PAGE } })).toBe(false);
   });
 
   it('calls the native plugin with the url, file name and progress channel', async () => {

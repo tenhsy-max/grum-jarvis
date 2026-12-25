@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { canInAppUpdate, checkForUpdate, installApkUpdate, kstDate, onAndroidApp, openDownloadPage, type UpdateResult } from '../../lib/appUpdate';
+import { canInAppUpdate, checkForUpdate, installApkUpdate, kstDate, onAndroidApp, openDownloadPage, versionLabel, type UpdateResult } from '../../lib/appUpdate';
 
 /**
  * 구름 자비스 업데이트 배너 — 공개 저장소(tenhsy-max/grum-jarvis)의 최신 빌드를 실제로 확인한다.
@@ -90,7 +90,7 @@ export function UpdateChecker() {
     <div style={styles.banner} role="status" aria-live="polite">
       <div style={styles.row}>
         <span>
-          새 버전이 있어요 · <strong>{latest.version}</strong>
+          새 버전이 있어요 · <strong>{versionLabel(latest.version)}</strong>
           {when && <span style={styles.date}> · {when}</span>}
           {installMsg && <span style={styles.date}> · {installMsg}</span>}
         </span>

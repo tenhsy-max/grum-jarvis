@@ -54,7 +54,12 @@ jobs:
       - name: Android SDK packages (platform 37, build-tools 37, NDK 27)
         run: |
           yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-37" "platform-tools" "build-tools;37.0.0"
+          PLAT=$(sdkmanager --list --channel=1 2>/dev/null | grep -oE 'platforms;android-37[^ ]*' | sort -V | tail -1 || true)
+          [ -z "$PLAT" ] && PLAT=$(sdkmanager --list 2>/dev/null | grep -oE 'platforms;android-[0-9]+' | sort -V | tail -1)
+          BT=$(sdkmanager --list --channel=1 2>/dev/null | grep -oE 'build-tools;37[^ ]*' | sort -V | tail -1 || true)
+          [ -z "$BT" ] && BT=$(sdkmanager --list 2>/dev/null | grep -oE 'build-tools;[0-9.]+' | sort -V | tail -1)
+          echo "Using: $PLAT / $BT"
+          sdkmanager --channel=1 "$PLAT" "platform-tools" "$BT" || sdkmanager "$PLAT" "platform-tools" "$BT"
           sdkmanager "ndk;27.2.12479018" || true
           if [ -z "$(ls "$ANDROID_SDK_ROOT/ndk" 2>/dev/null)" ]; then
             V=$(sdkmanager --list 2>/dev/null | grep -oE 'ndk;27[0-9.]*' | sort -V | tail -1 | cut -d';' -f2)

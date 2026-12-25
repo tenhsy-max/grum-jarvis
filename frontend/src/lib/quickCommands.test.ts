@@ -54,6 +54,51 @@ it.each([
   expect(quickCommand(said, NOW)).toEqual({ kind: 'command', command: { action: 'alarm', hour, minute, text: '' } });
 });
 
+// 00:05 KST (15:05 UTC the day before): a bare "7시" is 07:00 today, not 19:00.
+it.each([
+  ['7시 알람', 7, 0],
+  ['오전 9시 알람', 9, 0],
+  ['오후 3시 알람', 15, 0],
+  ['알람 12시', 12, 0],
+])(
+  'sets alarms on Korea time around KST midnight: %s',
+  (said, hour, minute) => {
+    expect(quickCommand(said, new Date('2026-12-25T15:05:00Z'))).toEqual({
+      kind: 'command',
+      command: { action: 'alarm', hour, minute, text: '' },
+    });
+  },
+);
+
+// 전기기기·전기기사 공식: 확실하면 AI·서버 없이 바로 답한다.
+it.each([
+  ['전압 220V 저항 10옴 전류', '최종 답: 22 A', '전류는 22암페어예요.'],
+  ['60Hz 4극 동기속도', '최종 답: 1800 rpm', '동기속도는 1800알피엠이에요.'],
+  ['동기속도 1800 회전수 1710 슬립', '최종 답: 5 %', '슬립은 5퍼센트예요.'],
+  ['3상 380V 10A 역률 0.8 전력', '최종 답: 5.265 kW', '유효전력은 5.265킬로와트예요.'],
+])(
+  'answers electric formulas at once: %s',
+  (said, final, speech) => {
+    const r = quickCommand(said, NOW);
+    expect(r?.kind).toBe('answer');
+    if (r?.kind === 'answer') {
+      expect(r.text).toContain('공식: ');
+      expect(r.text).toContain('대입: ');
+      expect(r.text).toContain(final);
+      expect(r.speech).toBe(speech);
+    }
+  },
+);
+
+it.each([
+  '전압 220V 저항 10옴 전류와 전력을 구해줘',
+  '3상 380V 10A 전력',
+  '전압 220V',
+  '동기속도와 슬립의 차이를 설명해 줘',
+])('leaves ambiguous electric word problems to the AI: %s', (said) => {
+  expect(quickCommand(said, NOW)).toBeNull();
+});
+
 it.each([
   ['10분 타이머', 600],
   ['타이머 1분 30초', 90],

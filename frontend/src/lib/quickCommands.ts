@@ -6,7 +6,8 @@
  * Opening apps, alarms, timers and the rest reuse CommandPlugin.kt through lib/commands.ts.
  * Each pattern must cover the whole sentence; anything longer goes to the AI or Pilot.
  */
-import { nextClock, type Command } from './commands';
+import type { Command } from './commands';
+import { electricalCalc } from './electricalCalc';
 
 export const KST = 'Asia/Seoul';
 
@@ -140,6 +141,19 @@ function appKey(raw: string): string {
 const PERIOD = '(오전|오후|아침|저녁|밤)';
 const ALARM_TAIL = /^(?:알람\s*(?:맞춰\s*줘?|맞춰|설정\s*해\s*줘?|설정|울려\s*줘?|울려|해\s*줘?|해)?|깨워\s*줘?|깨워|맞춰\s*줘?|맞춰|알려\s*줘?|알려|울려\s*줘?|울려)$/u;
 
+// The next Korea wall-clock time for a clock hour, whatever zone the device (or CI) is set to.
+// 18:00 stays today, a bare 7 means the next 7 (morning or evening, whichever comes first).
+function nextClockKst(hour: number, minute: number, now: Date, vague: boolean): { hour: number; minute: number } | null {
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  const t = kstParts(now);
+  const nowMin = t.hour * 60 + t.minute;
+  // Korea has no daylight saving time, so minute arithmetic is exact.
+  const step = vague ? 720 : 1440;
+  let at = hour * 60 + minute;
+  while (at <= nowMin) at += step;
+  return { hour: Math.floor((at % 1440) / 60), minute: at % 60 };
+}
+
 function parseAlarm(t: string, now: Date): Command | null {
   const m = t.match(new RegExp(`^(?:알람\\s*)?(?:${PERIOD}\\s*)?(\\d{1,2})\\s*시(?:\\s*(\\d{1,2})\\s*분|\\s*(반))?\\s*(?:에|다|쯤)?\\s*(.*)$`, 'u'));
   if (!m) return null;
@@ -154,10 +168,12 @@ function parseAlarm(t: string, now: Date): Command | null {
   const am = /오전|아침/u.test(period);
   if (pm && hour < 12) hour += 12;
   if (am && hour === 12) hour = 0;
-  // A clock time becomes the next moment it can mean (18:00 stays today, 7 means next 7).
-  const at = nextClock(`${hour}:${String(minute).padStart(2, '0')}`, now, am);
+  // "7시" has no 오전/오후, so it may mean 7 or 19 — whichever comes first. 오전/오후/아침 settle it.
+  const vague = !pm && !am && hour >= 1 && hour <= 12;
+  // The alarm rings on the phone's own clock; in Korea that is Korea time.
+  const at = nextClockKst(hour, minute, now, vague);
   if (!at) return null;
-  return { action: 'alarm', hour: at.getHours(), minute: at.getMinutes(), text: '' };
+  return { action: 'alarm', hour: at.hour, minute: at.minute, text: '' };
 }
 
 const TIMER_TAIL = /^(?:타이머\s*(?:맞춰\s*줘?|맞춰|돌려\s*줘?|돌려|시작\s*해\s*줘?|시작|켜\s*줘?)?|맞춰\s*줘?|맞춰|돌려\s*줘?|돌려|시작\s*해\s*줘?|시작|켜\s*줘?|(?:후|뒤)에\s*알려\s*줘?|알려\s*줘?|알려)$/u;
@@ -197,6 +213,10 @@ export function quickCommand(said: string, now: Date = new Date()): QuickResult 
   }
   if (wantsTime) return { kind: 'answer', text: timeAnswer(now), speech: timeAnswer(now) };
   if (wantsDate) return { kind: 'answer', text: dateAnswer(now), speech: dateAnswer(now) };
+
+  // 화이트박스 전기 공식: 값과 묻는 것이 분명하면 AI 없이 즉시·정확하게 답한다.
+  const calc = electricalCalc(t);
+  if (calc) return { kind: 'answer', text: calc.text, speech: calc.speech };
 
   const alarm = parseAlarm(t, now);
   if (alarm) return { kind: 'command', command: alarm };

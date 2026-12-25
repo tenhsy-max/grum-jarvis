@@ -215,15 +215,19 @@ export async function takeLaunchListen(): Promise<boolean> {
   }
 }
 
-/** 바탕화면 파란 오브(OrbOverlayService.kt) 상태와 켜기/끄기. 키는 필요 없다. */
-export type OrbOverlay = { on: boolean; permission: boolean };
+/** 바탕화면 구름펫형 오브(OrbOverlayService.kt) 상태와 켜기/끄기·배회 설정. 키는 필요 없다. */
+export type OrbOverlay = { on: boolean; permission: boolean; roaming: boolean };
 
-export async function orbCommand(action: 'status' | 'on' | 'off' | 'permission'): Promise<OrbOverlay> {
+export async function orbCommand(
+  action: 'status' | 'on' | 'off' | 'permission' | 'roaming',
+  roaming?: boolean,
+): Promise<OrbOverlay> {
   try {
-    const r = await invoke<Partial<OrbOverlay>>('plugin:ultroncommand|orb', { action });
-    return { on: r?.on === true, permission: r?.permission === true };
+    const args: Record<string, unknown> = roaming === undefined ? { action } : { action, roaming };
+    const r = await invoke<Partial<OrbOverlay>>('plugin:ultroncommand|orb', args);
+    return { on: r?.on === true, permission: r?.permission === true, roaming: r?.roaming !== false };
   } catch {
-    return { on: false, permission: false };
+    return { on: false, permission: false, roaming: true };
   }
 }
 
@@ -262,13 +266,16 @@ export function cameraCommand(said: string, now: Cam): Cam | 'on' | 'off' | null
 }
 
 type Msg = { role: string; content: string };
-/** Standalone phone: put the camera picture into the last question (OpenAI image format). */
-export function withImage(messages: Msg[], image: string | null): object[] {
+/** How a picture is explained to the model when it is what the phone camera sees. */
+export const CAMERA_IMAGE_NOTE =
+  '(This picture is what my phone camera sees right now. Answer from it. Name things exactly, ' +
+  'read any text, and say so if you cannot tell. If two pictures are side by side, they are my back and front cameras.)';
+/** Standalone phone: put the picture into the last question (OpenAI image format).
+ * `note` is the sentence after the question; the camera's wording by default (화면 분석은 screenVision.ts 의 문장). */
+export function withImage(messages: Msg[], image: string | null, note: string = CAMERA_IMAGE_NOTE): object[] {
   if (!image || !messages.length) return messages;
   const last = messages[messages.length - 1];
-  const text =
-    `${last.content}\n\n(This picture is what my phone camera sees right now. Answer from it. Name things exactly, ` +
-    'read any text, and say so if you cannot tell. If two pictures are side by side, they are my back and front cameras.)';
+  const text = `${last.content}\n\n${note}`;
   return [...messages.slice(0, -1), { role: last.role, content: [{ type: 'text', text }, { type: 'image_url', image_url: { url: image } }] }];
 }
 

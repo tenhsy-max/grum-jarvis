@@ -38,6 +38,7 @@ import {
   type MemoryStats,
 } from '../lib/api';
 import { isAutoUpdateDisabled, setAutoUpdateDisabled } from '../components/Desktop/UpdateChecker';
+import { checkForUpdate, currentVersionLabel, openDownloadPage, updateStatusText, type UpdateResult } from '../lib/appUpdate';
 
 const CLOUD_KEY_STATUS_CHANGED = 'openjarvis-cloud-key-status-changed';
 
@@ -311,24 +312,22 @@ export function SettingsPage() {
   const [saved, setSaved] = useState(false);
 
   const [autoUpdateEnabled, setAutoUpdateEnabled] = useState(() => !isAutoUpdateDisabled());
-  const [updateCheckState, setUpdateCheckState] = useState<'idle' | 'checking' | 'available' | 'latest'>('idle');
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateResult | null>(null);
+  const [updateOpened, setUpdateOpened] = useState(false);
 
   const handleAutoUpdateToggle = useCallback((enabled: boolean) => {
     setAutoUpdateEnabled(enabled);
     setAutoUpdateDisabled(!enabled);
   }, []);
 
+  // 공개 저장소(tenhsy-max/grum-jarvis)의 최신 릴리스·APK 빌드를 실제로 확인한다 (무료·키 불필요).
   const handleCheckNow = useCallback(async () => {
-    if (!(window as any).__TAURI_INTERNALS__) return;
-    setUpdateCheckState('checking');
-    try {
-      const { check } = await import('@tauri-apps/plugin-updater');
-      const update = await check();
-      setUpdateCheckState(update ? 'available' : 'latest');
-      setTimeout(() => setUpdateCheckState('idle'), 4000);
-    } catch {
-      setUpdateCheckState('idle');
-    }
+    setUpdateChecking(true);
+    setUpdateOpened(false);
+    const r = await checkForUpdate();
+    setUpdateResult(r);
+    setUpdateChecking(false);
   }, []);
 
   const [memoryStatus, setMemoryStatus] = useState<MemoryStatus>({ kind: 'loading' });
@@ -974,12 +973,13 @@ export function SettingsPage() {
           </Section>
 
           {/* Updates */}
-          <Section title="Updates">
-            <SettingRow label="Auto-update" description="Check for new desktop builds automatically every 30 minutes">
+          <Section title="업데이트">
+            <SettingRow label="자동 확인" description="30분마다 GitHub(tenhsy-max/grum-jarvis)에서 새 빌드가 있는지 조용히 확인해요">
               <button
                 onClick={() => handleAutoUpdateToggle(!autoUpdateEnabled)}
                 className="relative inline-flex h-5 w-9 items-center rounded-full transition-colors"
                 style={{ background: autoUpdateEnabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary)', border: '1px solid var(--color-border)' }}
+                aria-pressed={autoUpdateEnabled}
               >
                 <span
                   className="inline-block h-3.5 w-3.5 rounded-full transition-transform"
@@ -990,20 +990,33 @@ export function SettingsPage() {
                 />
               </button>
             </SettingRow>
-            <SettingRow label="Check for updates" description="Manually check for a new version right now">
+            <SettingRow label="업데이트 확인" description={`지금 버전 ${currentVersionLabel()} · 지금 바로 새 빌드가 있는지 확인해요`}>
               <button
-                onClick={handleCheckNow}
+                onClick={() => void handleCheckNow()}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors"
                 style={{ background: 'var(--color-bg-tertiary)', border: '1px solid var(--color-border)', color: 'var(--color-text)', cursor: 'pointer' }}
-                disabled={updateCheckState === 'checking'}
+                disabled={updateChecking}
               >
-                <RefreshCw size={12} className={updateCheckState === 'checking' ? 'animate-spin' : ''} />
-                {updateCheckState === 'checking' && 'Checking...'}
-                {updateCheckState === 'available' && 'Update available — see banner above'}
-                {updateCheckState === 'latest' && 'Already up to date'}
-                {updateCheckState === 'idle' && 'Check now'}
+                <RefreshCw size={12} className={updateChecking ? 'animate-spin' : ''} />
+                {updateChecking ? '확인 중…' : '지금 확인'}
               </button>
             </SettingRow>
+            {updateResult && (
+              <div className="text-xs px-1 pb-2" role="status" style={{ color: updateResult.ok && updateResult.available ? 'var(--color-accent)' : 'var(--color-text-secondary)' }}>
+                <p className="mb-2">{updateStatusText(updateResult)}</p>
+                {updateResult.ok && (
+                  <button
+                    onClick={() => {
+                      void openDownloadPage(updateResult.latest.url).then((ok) => ok && setUpdateOpened(true));
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium"
+                    style={{ background: 'var(--color-accent)', border: 'none', color: '#1a0505', cursor: 'pointer' }}
+                  >
+                    {updateOpened ? '브라우저에서 열었어요' : '다운로드 페이지 열기'}
+                  </button>
+                )}
+              </div>
+            )}
           </Section>
 
           {/* About */}

@@ -1,7 +1,7 @@
 import { onBackButtonPress } from '@tauri-apps/api/app';
 import '@fontsource-variable/geist';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowUp, BookOpen, Camera, Crosshair, MessageSquareText, Mic, Orbit, PersonStanding, Settings2, Square, X } from 'lucide-react';
+import { ArrowUp, BookOpen, Camera, Crosshair, MessageSquareText, Mic, Orbit, PersonStanding, ScanText, Settings2, Square, X } from 'lucide-react';
 import { allowPilot } from '../lib/pilot';
 
 /**
@@ -58,6 +58,10 @@ export function PhoneHud(p: {
   onSettings: () => void;
   solve: boolean; // 문제 풀이 모드 (전기기기·자격증)
   onSolve: (v: boolean) => void;
+  screenShot: boolean; // 찍어 둔 화면으로 설명 중 (화면 문맥 유지)
+  screenBusy?: boolean; // 화면을 찍는 중
+  onScreen: () => void; // 화면 보고 설명 / 새 화면 찍기
+  onScreenClear: () => void; // 화면 지우기
   onCore: () => void;
   onDraft: (s: string) => void;
   onAsk: (s: string) => void;
@@ -133,9 +137,20 @@ export function PhoneHud(p: {
       {!talked && !p.vision && (
         <div className="ph-ideas">
           <button onClick={p.onVision}><Camera size={16} aria-hidden /> 보이는 것 물어보기</button>
+          <button onClick={p.onScreen}><ScanText size={16} aria-hidden /> 화면 보고 설명</button>
           <button onClick={() => p.onSolve(!p.solve)} aria-pressed={p.solve}><BookOpen size={16} aria-hidden /> {p.solve ? '문제 풀이 켜짐' : '문제 풀이'}</button>
           <button onClick={p.onPilot}><Crosshair size={16} aria-hidden /> 파일럿: 휴대폰을 대신 조작</button>
           {IDEAS.map((i) => <button key={i} onClick={() => p.onAsk(i)}>{i}</button>)}
+        </div>
+      )}
+
+      {(p.screenShot || p.screenBusy) && (
+        <div className="ph-screen" role="status">
+          <span className="ph-screen-label">{p.screenBusy ? '화면 찍는 중…' : '화면 설명 중'}</span>
+          <button type="button" onClick={p.onScreen} disabled={p.screenBusy}>
+            {p.screenBusy ? '찍는 중' : '새 화면 찍기'}
+          </button>
+          <button type="button" onClick={p.onScreenClear} disabled={p.screenBusy}>화면 지우기</button>
         </div>
       )}
 
@@ -235,6 +250,10 @@ const CSS = `
 .jv-thinking .ph-aura::before,.jv-thinking .ph-aura::after{animation-duration:2.4s}
 @keyframes ph-drift{from{transform:translate3d(-7%,4%,0) scale(1)}to{transform:translate3d(9%,-7%,0) scale(1.12)}}
 .jv-look-humanoid .ph-aura{opacity:.35}
+.ph-screen{display:flex;align-items:center;gap:8px;margin:0 16px 8px;padding:7px 8px 7px 14px;border-radius:18px;background:rgba(63,200,255,.12);border:1px solid rgba(63,200,255,.38);font-size:13px;color:#dff5ff}
+.ph-screen-label{flex:1;min-width:0;font-weight:500;letter-spacing:.02em}
+.ph-screen button{padding:6px 12px;border-radius:999px;border:1px solid rgba(63,200,255,.45);background:rgba(8,20,30,.6);color:#fff;font-size:12.5px;font-weight:500}
+.ph-screen button:disabled{opacity:.5}
 .ph-top{display:flex;align-items:center;gap:8px;padding:8px 12px 8px 22px}
 .ph-id{flex:1;min-width:0}
 .ph-id b{display:block;font-weight:500;font-size:15px;letter-spacing:.26em}

@@ -3,7 +3,9 @@ import type React from 'react';
 import { useNavigate } from 'react-router';
 import { BookOpen, ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
-import { cameraCommand, checkLink, fetchHistory, hub, hushNative, isSynced, listenOnce, loadLink, logTurn, onPhone, orbCommand, saveLink, shownLook, speakNative, stopNative, takeLaunchListen, ttsErrorMessage, type Cam, type OrbOverlay, type PhoneLink } from '../lib/phone';
+import { cameraCommand, checkLink, fetchHistory, hub, hushNative, isSynced, listenOnce, loadLink, logTurn, onPhone, orbCommand, saveLink, shownLook, speakNative, stopNative, takeLaunchListen, ttsErrorMessage, withImage, type Cam, type OrbOverlay, type PhoneLink } from '../lib/phone';
+import { SCREEN_DEFAULT_QUESTION, SCREEN_IMAGE_NOTE, SCREEN_SYSTEM_NOTE, clearScreenShot, markScreenUsed, peekScreenShot, recaptureScreen, screenAskText, screenWhy, setScreenShot, takeScreenLaunch } from '../lib/screenVision';
+import { checkForUpdate, currentVersionLabel, openDownloadPage, updateStatusText, type UpdateResult } from '../lib/appUpdate';
 import { quickCommand, nowContext } from '../lib/quickCommands';
 import { PROBLEM_SOLVE_PROMPT, problemDisplay, problemSpeech } from '../lib/problemSolve';
 import { checkWorker, clockLabel, loadWorker, saveWorker, type WorkerInfo } from '../lib/grumWorker';
@@ -428,10 +430,10 @@ export function UltronPage() {
     setSolveMode(v);
     try { localStorage.setItem(SOLVE_KEY, v ? '1' : '0'); } catch { /* not saved */ }
   }, []);
-  // 노트북(grum-worker) 연결 칸과 바탕화면 파란 오브 상태
+  // 노트북(grum-worker) 연결 칸과 바탕화면 구름펫형 오브 상태
   const [worker, setWorker] = useState<WorkerInfo>(loadWorker);
   const [workerChecking, setWorkerChecking] = useState(false);
-  const [orb, setOrb] = useState<OrbOverlay>({ on: false, permission: false });
+  const [orb, setOrb] = useState<OrbOverlay>({ on: false, permission: false, roaming: true });
   const refreshOrb = useCallback(() => {
     if (onPhone()) void orbCommand('status').then(setOrb);
   }, []);
@@ -444,6 +446,26 @@ export function UltronPage() {
       await orbCommand('permission');
     }
   }, [orb.on]);
+  // 배회 모드(orbRoaming): 오브가 구름펫처럼 스스로 천천히 돌아다닐지 — 기본 ON.
+  const toggleOrbRoaming = useCallback(async (v: boolean) => {
+    if (!onPhone()) return;
+    setOrb((o) => ({ ...o, roaming: v }));
+    const st = await orbCommand('roaming', v);
+    setOrb(st);
+  }, []);
+  // 화면 분석: 찍어 둔 화면(스크린샷) 문맥 → 직후 질문들이 같은 화면을 보며 이어진다.
+  const [screenShotActive, setScreenShotActive] = useState(false);
+  const [screenBusy, setScreenBusy] = useState(false);
+  // 폰 설정 화면의 업데이트 확인 (tenhsy-max/grum-jarvis 공개 저장소).
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateResult | null>(null);
+  const [updateOpened, setUpdateOpened] = useState(false);
+  const checkAppUpdate = useCallback(async () => {
+    setUpdateChecking(true);
+    setUpdateOpened(false);
+    setUpdateResult(await checkForUpdate());
+    setUpdateChecking(false);
+  }, []);
   const checkWorkerNow = useCallback(async () => {
     setWorkerChecking(true);
     const r = await checkWorker(worker.url);
@@ -1128,6 +1150,15 @@ export function UltronPage() {
         abortRef.current = null;
         return resume();
       }
+      // 화면 분석: 찍어 둔 화면이 있으면(마지막으로 쓴 뒤 10분) 이 질문에도 같은 사진 1장을 다시 실어 보낸다.
+      // 구름(clover)은 사진 원본을 저장하지 않으므로 "그 다음은?", "저 버튼이 뭐야?"도 질문마다
+      // 직전 캡처를 다시 보내야 이어진다. "화면 지우기"를 누르거나 시간이 지나면 빠진다.
+      const shot = onPhone() ? peekScreenShot() : null;
+      const screenFollowUp = shot ? shot.uses > 0 : false;
+      if (shot) {
+        markScreenUsed();
+        setScreenShotActive(true);
+      }
       // The last reply was cut off by this question: keep what it said, so the model
       // knows that turn happened (otherwise it redoes old requests).
       const h = historyRef.current;
@@ -1147,8 +1178,17 @@ export function UltronPage() {
       if (runId !== runIdRef.current) return;
       // 문제 풀이 모드: 같은 AI지만 공식 → 대입 → 최종 답 → 자주 틀리는 함정 순서로 묻는다.
       const solve = solveRef.current;
-      const system = systemPrompt(s) + known + (solve ? `\n${PROBLEM_SOLVE_PROMPT}` : '');
-      const messages = [{ role: 'system', content: system }, ...persona, ...historyRef.current.slice(-HISTORY_LIMIT)];
+      const system = systemPrompt(s) + known + (solve ? `\n${PROBLEM_SOLVE_PROMPT}` : '') + (shot ? `\n${SCREEN_SYSTEM_NOTE}` : '');
+      // 화면 분석 중이면 마지막 사용자 말을 화면 질문 문장으로 바꾼다 (보낼 때마다 사진이 함께 간다).
+      const messages = [
+        { role: 'system', content: system },
+        ...persona,
+        ...historyRef.current.slice(-HISTORY_LIMIT).map((m, i, arr) =>
+          shot && i === arr.length - 1 && m.role === 'user'
+            ? { role: 'user', content: screenAskText(text, { followUp: screenFollowUp, solve }) }
+            : m,
+        ),
+      ];
 
       // Sentences are voiced as soon as they complete, in order, so speech
       // starts long before the whole reply has been generated.
@@ -1175,14 +1215,17 @@ export function UltronPage() {
         });
       };
 
-      let image = (visionRef.current && visionFrame.grab()) || null; // what the camera sees now
+      let image = shot ? shot.image : (visionRef.current && visionFrame.grab()) || null; // 화면 분석 중이면 그 화면, 아니면 카메라
       // A phone's camera takes a moment to start: wait for it rather than answer without looking.
-      for (let i = 0; i < 50 && !image && onPhone() && visionRef.current; i++) {
+      for (let i = 0; i < 50 && !shot && !image && onPhone() && visionRef.current; i++) {
         await new Promise((r) => setTimeout(r, 200));
         if (runId !== runIdRef.current) return;
         image = visionFrame.grab();
       }
-      const body = { model: s.model, messages, temperature: 0.6, max_tokens: s.replyStyle === 'short' ? 300 : 900 };
+      // OpenAI 멀티모달 형식: content = [{ type: 'text', ... }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,...' } }]
+      // (화면 사진에는 카메라 문구 대신 화면용 문장을 붙인다)
+      const wireMessages = shot ? withImage(messages as Array<{ role: string; content: string }>, shot.image, SCREEN_IMAGE_NOTE) : messages;
+      const body = { model: s.model, messages: wireMessages, temperature: 0.6, max_tokens: s.replyStyle === 'short' ? 300 : 900 };
       // Grum Jarvis is local only: every synced chat goes to the local model.
       const routes: Array<[string, object, HeadersInit]> = !isSynced()
         ? [] // the phone's own brains answer below
@@ -1192,11 +1235,16 @@ export function UltronPage() {
 
       const alone = isSynced()
         ? []
-        : phoneRoutes(loadLink(), pcKeys(), messages, image, (await gemmaState()).state === 'ready', { temperature: body.temperature, max_tokens: body.max_tokens });
+        : phoneRoutes(loadLink(), pcKeys(), messages, image, (await gemmaState()).state === 'ready', { temperature: body.temperature, max_tokens: body.max_tokens }, false, shot ? SCREEN_IMAGE_NOTE : undefined);
       if (runId !== runIdRef.current) return;
       if (!isSynced() && !alone.length) {
         historyRef.current.pop();
-        say({ role: 'system', text: 'I need a brain first: link your PC, add a free AI key, or use Gemma on this phone.' });
+        say({
+          role: 'system',
+          text: shot
+            ? '화면을 설명해 줄 AI가 아직 없어요. 설정에서 구름(clover) 서버 주소와 키(또는 무료 AI 키)를 넣어 주세요.'
+            : 'I need a brain first: link your PC, add a free AI key, or use Gemma on this phone.',
+        });
         setSetup('start');
         abortRef.current = null;
         return resume();
@@ -1299,10 +1347,15 @@ export function UltronPage() {
         } catch (e) {
           if (runId !== runIdRef.current) return;
           if (full) break; // never splice a reply from two models
-          reasons.push(why(route.name, e));
+          reasons.push(shot ? screenWhy(route.name, e) : why(route.name, e));
         }
       }
-      if (image && reasons.length && !loadLink().google) reasons.push('A free Google key helps with photos: Settings, Set up Ultron’s brain.');
+      if (image && reasons.length && !loadLink().google)
+        reasons.push(
+          shot
+            ? '화면 사진을 읽으려면 구름(clover) 서버 키나 화면을 읽을 수 있는 무료 AI(Gemini 등)가 필요해요. 설정 → 두뇌에서 연결해 주세요.'
+            : 'A free Google key helps with photos: Settings, Set up Ultron’s brain.',
+        );
       if (alone.length && !full)
         setLog((l) => [...l.slice(0, -1), { role: 'system', text: [...new Set(reasons)].join(' ') }, l[l.length - 1]]);
       if (!full && runId === runIdRef.current) {
@@ -1333,6 +1386,55 @@ export function UltronPage() {
     },
     [go, orbBeat, playBrowser, playKokoro, resume, say],
   );
+
+  // 화면 분석: 오브 메뉴의 '화면 설명'·'문제 풀이'나 앱 안 '새 화면 찍기'로 돌아오면
+  // 찍은 화면을 꺼내 문맥에 올리고 바로 설명을 시작한다.
+  useEffect(() => {
+    if (!onPhone()) return;
+    let dead = false;
+    const check = async () => {
+      if (dead || document.hidden) return;
+      const got = await takeScreenLaunch();
+      if (dead || !got) return;
+      if (got.solve) toggleSolve(true);
+      if (got.image) {
+        const shot = setScreenShot({ image: got.image, width: got.width, height: got.height });
+        setScreenBusy(false);
+        if (!shot) {
+          say({ role: 'system', text: '찍은 화면 형식을 알아보지 못했어요. 다시 찍어 주세요.' });
+          return;
+        }
+        setScreenShotActive(true);
+        if (phaseRef.current === 'thinking' || phaseRef.current === 'speaking') interrupt();
+        say({ role: 'system', text: `화면을 찍었어요${shot.width && shot.height ? ` (${shot.width}×${shot.height})` : ''}. 이 화면으로 설명할게요.` });
+        void respond(SCREEN_DEFAULT_QUESTION);
+      } else if (got.error) {
+        setScreenBusy(false);
+        say({ role: 'system', text: got.error });
+        if (got.solve) say({ role: 'ultron', text: '문제 풀이 모드를 켰어요. 카메라로 문제를 찍거나 글로 붙여넣어 주세요.' });
+      } else if (got.solve) {
+        say({ role: 'ultron', text: '문제 풀이 모드를 켰어요. 카메라로 문제를 찍거나 글로 붙여넣어 주세요.' });
+      }
+    };
+    const id = window.setInterval(() => void check(), 700);
+    document.addEventListener('visibilitychange', check);
+    void check();
+    return () => {
+      dead = true;
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [interrupt, respond, say, toggleSolve]);
+
+  // 찍어 둔 화면은 마지막으로 쓴 뒤 10분이 지나면 잊는다: 화면의 '화면 설명 중' 표시를 따라 맞춘다.
+  useEffect(() => {
+    if (!onPhone()) return;
+    const id = window.setInterval(() => {
+      const alive = !!peekScreenShot();
+      setScreenShotActive((prev) => (prev === alive ? prev : alive));
+    }, 15000);
+    return () => window.clearInterval(id);
+  }, []);
 
   /** Speak a server event (fired reminder, morning brief) without asking the model. */
   const announce = useCallback(
@@ -1546,6 +1648,27 @@ export function UltronPage() {
     void stopRecorder();
     void respond(t);
   };
+  /** "화면 보고 설명"·"새 화면 찍기": 앱을 뒤로 보내 그 아래 다른 앱 화면을 한 장 찍어 돌아온다. */
+  const startScreenExplain = useCallback(async () => {
+    if (!onPhone() || screenBusy) return;
+    setScreenBusy(true);
+    say({ role: 'system', text: '화면을 찍을게요. 동의 창이 뜨면 허용을 눌러 주세요.' });
+    const started = await recaptureScreen();
+    if (!started) {
+      setScreenBusy(false);
+      say({ role: 'system', text: '화면 캡처를 시작하지 못했어요. 바탕화면 오브를 켜고 다른 앱에서 오브 → 화면 설명을 눌러 보세요.' });
+    } else {
+      // 동의 창을 닫거나 화면 전환이 막혀 아무 일도 없을 때를 대비한 안전장치
+      window.setTimeout(() => setScreenBusy(false), 30000);
+    }
+  }, [say, screenBusy]);
+  /** "화면 지우기": 찍어 둔 화면을 잊는다 (다음 질문은 화면 없이). */
+  const clearScreenContext = useCallback(() => {
+    clearScreenShot();
+    setScreenShotActive(false);
+    setScreenBusy(false);
+    say({ role: 'system', text: '찍어 둔 화면을 지웠어요.' });
+  }, [say]);
   const sendTyped = (e: React.FormEvent) => {
     e.preventDefault();
     const t = draft.trim();
@@ -1869,6 +1992,10 @@ export function UltronPage() {
           onSettings={() => setShowSettings(true)}
           solve={solveMode}
           onSolve={toggleSolve}
+          screenShot={screenShotActive}
+          screenBusy={screenBusy}
+          onScreen={() => void startScreenExplain()}
+          onScreenClear={clearScreenContext}
           onCore={onCore}
           onDraft={setDraft}
           onAsk={ask}
@@ -2255,17 +2382,69 @@ export function UltronPage() {
 
             {onPhone() && (
               <fieldset>
-                <legend>바탕화면 오브</legend>
+                <legend>바탕화면 오브 (구름펫)</legend>
                 <button className="jv-reset" onClick={() => void toggleOrb()} aria-pressed={orb.on}>
                   {orb.on ? '바탕화면 오브 끄기' : '바탕화면 오브 켜기'}
                 </button>
+                <label className="jv-check">
+                  <input type="checkbox" checked={orb.roaming} onChange={(e) => void toggleOrbRoaming(e.target.checked)} />
+                  배회 모드 (스스로 천천히 돌아다니기 · 끌고 있으면 멈춤)
+                </label>
                 <p className="jv-hint">
                   {orb.on
-                    ? '바탕화면에 작은 파란 오브가 떠 있어요. 끌어서 옮기고, 탭하면 구름 자비스가 열려 바로 들을 수 있어요.'
+                    ? '바탕화면에 숨쉬고 반짝이는 오브가 떠 있어요. 끌어서 옮기고, 탭하면 메뉴가 열려요: 말하기 · 화면 설명 · 문제 풀이 · 숨기기.'
                     : orb.permission
-                      ? '켜면 바탕화면에 작은 파란 오브가 떠요. 탭하면 구름 자비스가 열려요.'
+                      ? '켜면 바탕화면에 구름펫형 오브가 떠요. 탭하면 말하기·화면 설명·문제 풀이 메뉴가 열려요.'
                       : '처음 한 번은 Android 설정에서 “다른 앱 위에 표시”를 허용해야 해요. 버튼을 누르면 설정 화면을 열어 드려요.'}
+                  {' '}배회를 끄면 오브가 한 자리에 머물러요.
                 </p>
+              </fieldset>
+            )}
+
+            {onPhone() && (
+              <fieldset>
+                <legend>화면 분석</legend>
+                {screenShotActive ? (
+                  <p className="jv-hint" role="status">
+                    찍어 둔 화면으로 설명 중이에요. "그 다음은?", "저 버튼이 뭐야?"처럼 이어서 물어보면 같은 화면을 보고 답해요.
+                  </p>
+                ) : (
+                  <p className="jv-hint">
+                    다른 앱(문제집·PDF·웹·설정)을 보다가 바탕화면 오브를 탭 → “화면 설명”을 누르면 그 화면을 한 장 찍어 설명해요.
+                    앱 안의 “화면 보고 설명”은 앱을 뒤로 보내고 그 아래 화면을 찍어요.
+                  </p>
+                )}
+                <button className="jv-reset" onClick={() => void startScreenExplain()} disabled={screenBusy}>
+                  {screenBusy ? '화면 찍는 중…' : screenShotActive ? '새 화면 찍기' : '화면 보고 설명'}
+                </button>
+                {screenShotActive && (
+                  <button className="jv-reset" onClick={clearScreenContext}>
+                    화면 지우기
+                  </button>
+                )}
+              </fieldset>
+            )}
+
+            {onPhone() && (
+              <fieldset>
+                <legend>앱 업데이트</legend>
+                <p className="jv-hint">
+                  지금 버전: <b>{currentVersionLabel()}</b> · GitHub 공개 저장소(tenhsy-max/grum-jarvis)의 최신 빌드를 확인해요.
+                </p>
+                <button className="jv-reset" onClick={() => void checkAppUpdate()} disabled={updateChecking}>
+                  {updateChecking ? '확인 중…' : '업데이트 확인'}
+                </button>
+                {updateResult && (
+                  <p className="jv-hint" role="status">
+                    {updateStatusText(updateResult)}
+                  </p>
+                )}
+                <button
+                  className="jv-reset"
+                  onClick={() => void openDownloadPage(updateResult && updateResult.ok ? updateResult.latest.url : undefined).then((ok) => ok && setUpdateOpened(true))}
+                >
+                  {updateOpened ? '브라우저에서 열었어요' : '다운로드 페이지 열기'}
+                </button>
               </fieldset>
             )}
 

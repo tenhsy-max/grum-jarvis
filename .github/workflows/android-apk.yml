@@ -1,4 +1,6 @@
 name: Android APK (구름 자비스)
+permissions:
+  contents: write
 
 on:
   workflow_dispatch:
@@ -97,3 +99,12 @@ jobs:
           path: android/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Release APK (인앱 업데이트 소스)
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.4-b${{ github.run_number }}
+          name: 구름 자비스 v1.0.4 (빌드 ${{ github.run_number }})
+          make_latest: true
+          files: android/src-tauri/gen/android/app/build/outputs/apk/**/*.apk

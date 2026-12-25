@@ -18,16 +18,29 @@ export type Verdict = { owner: boolean; short: boolean };
 const OWNER: Verdict = { owner: true, short: false };
 // A hung server must not hang the reply: give up and fail open (the check takes ~0.3 s).
 const CHECK_TIMEOUT_MS = 2000;
+// A server without the voice check (구름 clover) answers 404 once: don't pay that round-trip on every sentence.
+let noVoiceCheckAt: string | null = null;
+/** Tests only: forget that this server had no voice check. */
+export const resetVoiceCheckCache = (): void => {
+  noVoiceCheckAt = null;
+};
 
 /** Server voice check of raw 16-bit mono PCM at `rate` Hz. */
 export async function checkOwnerPcm(pcm: Int16Array<ArrayBuffer>, rate: number): Promise<Verdict> {
+  const where = hub();
+  if (noVoiceCheckAt === where) return OWNER;
   try {
-    const r = await fetch(`${hub()}/v1/ultron/voice/check?rate=${rate}&conv=voice`, {
+    const r = await fetch(`${where}/v1/ultron/voice/check?rate=${rate}&conv=voice`, {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/octet-stream' }),
       body: pcm,
       signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
     });
+    // No such endpoint (구름 clover has no voice print): pass at once, and remember it.
+    if (r.status === 404 || r.status === 405) {
+      noVoiceCheckAt = where;
+      return OWNER;
+    }
     // A refused clip (e.g. a 192 kHz mic is over the rate cap) isn't a pass: judge it
     // like no audio, so it still can't answer a pending yes (#81).
     if (!r.ok && pcm.length) return checkNoAudio();

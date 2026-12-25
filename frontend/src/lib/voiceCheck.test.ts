@@ -6,7 +6,7 @@
  * by tests/test_voice_id.py; here we cover what the window does with the answer.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, isOwnerBlob } from './voiceCheck';
+import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, isOwnerBlob, resetVoiceCheckCache } from './voiceCheck';
 
 const OWNER = { owner: true, short: false };
 
@@ -37,6 +37,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetVoiceCheckCache();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -78,6 +79,15 @@ describe('checkOwnerPcm', () => {
     vi.stubGlobal('fetch', fetchMock);
     expect(await checkOwnerPcm(new Int16Array(19200), 192000)).toEqual({ owner: false, short: true });
     expect(fetchMock.mock.calls[1][0]).toBe('/v1/ultron/voice/check?rate=16000&conv=voice');
+  });
+
+  it('asks once and then passes at once when the server has no voice check (구름 clover)', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: false, status: 404, json: async () => ({}) }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await checkOwnerPcm(new Int16Array(3200), 16000)).toEqual(OWNER);
+    expect(await checkNoAudio()).toEqual(OWNER);
+    expect(await checkOwnerPcm(new Int16Array(3200), 16000)).toEqual(OWNER);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('gives up on a hung server and fails open', async () => {

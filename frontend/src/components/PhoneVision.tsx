@@ -73,7 +73,21 @@ function snapshot(shots: [Side, HTMLVideoElement][]): string | null {
   return c.toDataURL('image/jpeg', 0.8);
 }
 
-export function PhoneVision({ cam, onCam, onExit, onAsk }: { cam: Cam; onCam: (c: Cam) => void; onExit: () => void; onAsk: (q: string) => void }) {
+export function PhoneVision({
+  cam,
+  onCam,
+  onExit,
+  onAsk,
+  solve = false,
+  onSolve = () => {},
+}: {
+  cam: Cam;
+  onCam: (c: Cam) => void;
+  onExit: () => void;
+  onAsk: (q: string) => void;
+  solve?: boolean; // 문제 풀이 모드
+  onSolve?: (v: boolean) => void;
+}) {
   const back = useRef<HTMLVideoElement>(null);
   const front = useRef<HTMLVideoElement>(null);
   const [big, setBig] = useState<Side>('back');
@@ -184,6 +198,14 @@ export function PhoneVision({ cam, onCam, onExit, onAsk }: { cam: Cam; onCam: (c
       </header>
       {note && <p className="pv-note" role="status">{note}</p>}
       <div className="pv-asks">
+        {solve ? (
+          <>
+            <button className="pv-solve on" onClick={() => onSolve(false)} aria-pressed="true">문제 풀이 끄기</button>
+            <button className="pv-solve on" onClick={() => onAsk('이 문제 풀어 줘.')}>이 문제 풀어 줘</button>
+          </>
+        ) : (
+          <button className="pv-solve" onClick={() => { onSolve(true); onAsk('이 문제 풀어 줘.'); }}>문제 풀이</button>
+        )}
         {ASKS.map(([label, q]) => <button key={label} onClick={() => onAsk(q)}>{label}</button>)}
       </div>
     </div>
@@ -210,5 +232,7 @@ export const CAM_CSS = `
 @keyframes pv-scan{from{transform:translateY(0)}to{transform:translateY(96%)}}
 .pv-asks{position:absolute;left:0;right:0;bottom:calc(max(env(safe-area-inset-bottom),20px) + 88px);z-index:3;display:flex;gap:8px;overflow-x:auto;padding:0 14px;scrollbar-width:none}
 .pv-asks button{background:rgba(14,4,4,.72)}
+.pv-asks button.pv-solve{border-color:var(--acc);color:color-mix(in srgb,var(--acc) 45%,#fff)}
+.pv-asks button.pv-solve.on{background:var(--acc);color:#1a0505;font-weight:600}
 @media (prefers-reduced-motion:reduce){.pv *,.pv *::after{animation:none!important;transition:none!important}}
 `;

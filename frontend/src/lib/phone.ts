@@ -205,6 +205,28 @@ export function stopNative(): void {
   void invoke('plugin:ultronvoice|stop').catch(() => undefined);
 }
 
+/** 퀵타일·바탕화면 오브로 앱이 열렸을 때: "바로 듣기 시작" 신호를 한 번만 받는다. */
+export async function takeLaunchListen(): Promise<boolean> {
+  try {
+    const r = await invoke<{ listen?: boolean }>('plugin:ultronvoice|launch');
+    return r?.listen === true;
+  } catch {
+    return false;
+  }
+}
+
+/** 바탕화면 파란 오브(OrbOverlayService.kt) 상태와 켜기/끄기. 키는 필요 없다. */
+export type OrbOverlay = { on: boolean; permission: boolean };
+
+export async function orbCommand(action: 'status' | 'on' | 'off' | 'permission'): Promise<OrbOverlay> {
+  try {
+    const r = await invoke<Partial<OrbOverlay>>('plugin:ultroncommand|orb', { action });
+    return { on: r?.on === true, permission: r?.permission === true };
+  } catch {
+    return { on: false, permission: false };
+  }
+}
+
 /** The text of a QR code in the camera's picture, or ''. Only the middle square is read. */
 export async function readQr(v: HTMLVideoElement): Promise<string> {
   const side = Math.min(v.videoWidth, v.videoHeight);

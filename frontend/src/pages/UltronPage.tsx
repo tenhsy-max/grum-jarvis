@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { useNavigate } from 'react-router';
-import { ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
+import { BookOpen, ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
-import { cameraCommand, checkLink, fetchHistory, hub, hushNative, isSynced, listenOnce, loadLink, logTurn, onPhone, saveLink, shownLook, speakNative, stopNative, ttsErrorMessage, type Cam, type PhoneLink } from '../lib/phone';
+import { cameraCommand, checkLink, fetchHistory, hub, hushNative, isSynced, listenOnce, loadLink, logTurn, onPhone, orbCommand, saveLink, shownLook, speakNative, stopNative, takeLaunchListen, ttsErrorMessage, type Cam, type OrbOverlay, type PhoneLink } from '../lib/phone';
+import { quickCommand, nowContext } from '../lib/quickCommands';
+import { PROBLEM_SOLVE_PROMPT, problemDisplay, problemSpeech } from '../lib/problemSolve';
+import { checkWorker, clockLabel, loadWorker, saveWorker, type WorkerInfo } from '../lib/grumWorker';
+import { migrateWakeWord, WAKE_OFF_MIGRATED, WAKE_OFF_V } from '../lib/wakeWord';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { isBargeIn, isPastEcho } from '../lib/echo';
 import { decideHeard, earsActive, hasSpeech, shouldBargeOnPartial, STOP_WORDS, stripWake, WAKE_RE } from '../lib/voiceFlow';
@@ -36,7 +40,7 @@ const REPO = 'github.com/codeWithNitish01/OpenUltron';
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
 type Look = 'orb' | 'humanoid';
-type Line = { role: 'user' | 'ultron' | 'system'; text: string; meta?: string };
+type Line = { role: 'user' | 'ultron' | 'system'; text: string; meta?: string; rich?: boolean }; // rich: keep line breaks (문제 풀이)
 
 const ACCENTS = {
   ultron: { label: 'Ultron red', c: '#ff2a1f' },
@@ -82,6 +86,7 @@ type Settings = {
   tone: ToneId; // speaking style → system prompt
   pitch: number; // TTS pitch (0.6–1.4)
   orb: 'neural' | 'classic'; // neural = v3 particle orb (WebGL), classic = filament web
+  wakeOffV: number; // Grum Jarvis: settings version of the wake-word reset (see loadSettings)
 };
 
 const DEFAULTS: Settings = {
@@ -106,6 +111,7 @@ const DEFAULTS: Settings = {
   tone: 'calm',
   pitch: 1.0,
   orb: 'neural',
+  wakeOffV: 2,
 };
 
 const LOCAL_MODEL = 'gemma3:1b';
@@ -114,7 +120,8 @@ const MAX_UTTERANCE_MS = 20000;
 const IDLE_RECORDER_RESET_MS = 12000;
 const HISTORY_LIMIT = 12;
 const FRESH_KEY = 'ultron.freshFrom'; // history before this (unix s) isn't sent to the model
-const WAKE_OFF_MIGRATED = 'ultron.grum.wakeOff'; // Grum Jarvis: one-time reset of an old wake-word setting
+const SOLVE_KEY = 'ultron.grum.solve'; // 문제 풀이 모드 on/off
+const DUPLICATE_MS = 900; // the same question twice within this is one request
 const NEW_CHAT = /^\W*(ultron\W+)?(start (a )?)?(new|fresh) (conversation|chat)\W*$|^\W*(ultron\W+)?forget (this|our) (conversation|chat)\W*$/i;
 const FOLLOW_UP_MS = 30000; // wake word needed again after 30 s of quiet
 // Saying just one of these while Ultron talks stops it, with no reply: see lib/voiceFlow.ts.
@@ -143,12 +150,14 @@ function loadSettings(): Settings {
     if (saved.ultron !== 2) Object.assign(saved, { ultron: 2, engine: 'ultron', accent: 'ultron' });
     // An older build saved the humanoid as an orb style; it is a separate look now.
     if (saved.orb !== 'neural' && saved.orb !== 'classic') delete saved.orb;
-    // Grum Jarvis talks freely by default: clear a wake word left over from an older build once.
-    // The checkbox in Settings still saves wakeWord: true when the user turns it on again.
-    if (!localStorage.getItem(WAKE_OFF_MIGRATED)) {
-      saved.wakeWord = false;
+    // Grum Jarvis talks freely by default: reset a wake word saved by an older build once,
+    // keyed by the version inside the settings (see lib/wakeWord.ts).
+    const wake = migrateWakeWord(saved);
+    saved.wakeOffV = wake.wakeOffV;
+    saved.wakeWord = wake.wakeWord;
+    if (wake.migrated) {
       try {
-        localStorage.setItem(WAKE_OFF_MIGRATED, '1');
+        localStorage.removeItem(WAKE_OFF_MIGRATED);
         localStorage.setItem('ultron.settings', JSON.stringify({ ...DEFAULTS, ...saved }));
       } catch {
         /* private mode: the reset still applies to this session */
@@ -409,6 +418,40 @@ export function UltronPage() {
   const [locked, setLocked] = useState(() => !!localStorage.getItem('ultron.owner'));
   // Kept on the PC, so it also applies to the desktop voice and Telegram. null: no PC to ask.
   const [adhd, setAdhd] = useState<boolean | null>(null);
+  // 문제 풀이 모드: 전기기기·자격증 문제를 공식→대입→최종 답→함정 순서로 묻고, 음성은 결론만 읽는다.
+  const [solveMode, setSolveMode] = useState<boolean>(() => {
+    try { return localStorage.getItem(SOLVE_KEY) === '1'; } catch { return false; }
+  });
+  const solveRef = useRef(solveMode);
+  solveRef.current = solveMode;
+  const toggleSolve = useCallback((v: boolean) => {
+    setSolveMode(v);
+    try { localStorage.setItem(SOLVE_KEY, v ? '1' : '0'); } catch { /* not saved */ }
+  }, []);
+  // 노트북(grum-worker) 연결 칸과 바탕화면 파란 오브 상태
+  const [worker, setWorker] = useState<WorkerInfo>(loadWorker);
+  const [workerChecking, setWorkerChecking] = useState(false);
+  const [orb, setOrb] = useState<OrbOverlay>({ on: false, permission: false });
+  const refreshOrb = useCallback(() => {
+    if (onPhone()) void orbCommand('status').then(setOrb);
+  }, []);
+  const toggleOrb = useCallback(async () => {
+    if (!onPhone()) return;
+    const st = await orbCommand(orb.on ? 'off' : 'on');
+    setOrb(st);
+    if (!orb.on && !st.permission) {
+      setLog((l) => [...l, { role: 'system', text: '바탕화면 오브를 띄우려면 Android 설정에서 “다른 앱 위에 표시”를 허용해 주세요. 설정 화면을 열어 드릴게요.' }]);
+      await orbCommand('permission');
+    }
+  }, [orb.on]);
+  const checkWorkerNow = useCallback(async () => {
+    setWorkerChecking(true);
+    const r = await checkWorker(worker.url);
+    const next: WorkerInfo = { ...worker, lastCheck: Date.now(), ok: r.ok, detail: r.detail };
+    setWorker(next);
+    saveWorker(next);
+    setWorkerChecking(false);
+  }, [worker]);
   useEffect(() => {
     if (!showSettings) return;
     fetch(hub() + '/v1/ultron/accessibility', { headers: authHeaders() })
@@ -517,6 +560,7 @@ export function UltronPage() {
   const abortRef = useRef<AbortController | null>(null);
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
   const historyRef = useRef<Array<{ role: string; content: string }>>([]);
+  const lastAskRef = useRef({ text: '', at: 0 }); // last question, to drop a doubled tap/echo
   const replyRef = useRef(''); // the reply so far, kept if a new question cuts it off
   const runIdRef = useRef(0);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -978,9 +1022,46 @@ export function UltronPage() {
   }, [go, interrupt, isEcho]);
   phoneEarLoopRef.current = phoneEarLoop;
 
+  // 퀵타일·바탕화면 오브로 앱이 열리면 바로 듣기 시작한다 (이미 떠 있어도).
+  useEffect(() => {
+    if (!onPhone()) return;
+    let dead = false;
+    const check = async () => {
+      if (dead || document.hidden) return;
+      if (!(await takeLaunchListen())) return;
+      if (dead) return;
+      if (phaseRef.current === 'thinking' || phaseRef.current === 'speaking') interrupt();
+      phoneEarsRef.current = true;
+      resume();
+    };
+    const id = window.setInterval(() => void check(), 700);
+    document.addEventListener('visibilitychange', check);
+    void check();
+    return () => {
+      dead = true;
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [interrupt, resume]);
+
+  // 바탕화면 오브 상태: 앱으로 돌아오거나 설정을 열 때 다시 읽는다.
+  useEffect(() => {
+    if (!onPhone()) return;
+    refreshOrb();
+    const onVis = () => {
+      if (!document.hidden) refreshOrb();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [refreshOrb, showSettings]);
+
   // ------------------------------------------------------------- conversation
   const respond = useCallback(
     async (text: string, spoken = false) => {
+      // The same sentence twice within a moment (double tap, a repeat from the recognizer) is one request.
+      const prevAsk = lastAskRef.current;
+      if (prevAsk.text === text && Date.now() - prevAsk.at < DUPLICATE_MS) return resume();
+      lastAskRef.current = { text, at: Date.now() };
       const runId = ++runIdRef.current;
       const abort = new AbortController();
       abortRef.current = abort;
@@ -1003,8 +1084,23 @@ export function UltronPage() {
         abortRef.current = null;
         return go('idle');
       }
-      const command = onPhone() ? parseCommand(text, isSynced()) : null;
-      const did = (onPhone() && !isSynced() && memoryCommand(text)) || (command && (await runCommand(command)));
+      // 한국어 단축 명령: 서버 0회·무료·즉시 답 (시각·날짜·앱 열기·알람·타이머…).
+      const quick = onPhone() && !flyingRef.current ? quickCommand(text) : null;
+      if (quick?.kind === 'answer') {
+        say({ role: 'ultron', text: quick.text });
+        spokenRef.current = cleanForSpeech(quick.speech);
+        go('speaking');
+        await playBrowser(quick.speech, runId);
+        if (runId !== runIdRef.current) return;
+        orbBeat('doneAt');
+        awakeRef.current = Date.now() + FOLLOW_UP_MS;
+        markSpoke();
+        setAwakeUntil(awakeRef.current);
+        abortRef.current = null;
+        return resume();
+      }
+      const command = onPhone() ? (quick?.kind === 'command' ? quick.command : parseCommand(text, isSynced())) : null;
+      const did = (quick?.kind !== 'command' && onPhone() && !isSynced() && memoryCommand(text)) || (command && (await runCommand(command)));
       if (runId !== runIdRef.current) return;
       if (did) {
         say({ role: 'ultron', text: did });
@@ -1046,9 +1142,13 @@ export function UltronPage() {
         { role: 'assistant', content: `I am Ultron, ${s.callMe || 'sir'}, an Artificial Intelligence created by your creator.` },
       ];
       // Away from the PC the phone looks things up itself; linked, the PC's brain does.
-      const known = onPhone() && !isSynced() ? memoryNote() + (await facts(text, abort.signal)) : '';
+      // The real current time goes with every question (clover, free AIs, PC): no more guessed dates.
+      const known = (onPhone() && !isSynced() ? memoryNote() + (await facts(text, abort.signal)) : '') + nowContext();
       if (runId !== runIdRef.current) return;
-      const messages = [{ role: 'system', content: systemPrompt(s) + known }, ...persona, ...historyRef.current.slice(-HISTORY_LIMIT)];
+      // 문제 풀이 모드: 같은 AI지만 공식 → 대입 → 최종 답 → 자주 틀리는 함정 순서로 묻는다.
+      const solve = solveRef.current;
+      const system = systemPrompt(s) + known + (solve ? `\n${PROBLEM_SOLVE_PROMPT}` : '');
+      const messages = [{ role: 'system', content: system }, ...persona, ...historyRef.current.slice(-HISTORY_LIMIT)];
 
       // Sentences are voiced as soon as they complete, in order, so speech
       // starts long before the whole reply has been generated.
@@ -1109,10 +1209,13 @@ export function UltronPage() {
       const feed = (delta: string) => {
         full += delta;
         pending += delta;
-        const shown = cleanForSpeech(full, s.creator);
-        spokenRef.current = shown;
+        const plain = cleanForSpeech(full, s.creator);
+        spokenRef.current = plain;
         replyRef.current = cleanForSpeech(full);
-        setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: shown }]);
+        const shown = solve ? problemDisplay(full) : plain;
+        setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: shown, rich: solve }]);
+        // 문제 풀이는 문장마다 읽지 않고, 끝나면 최종 답만 짧게 읽는다.
+        if (solve) return;
         let m: RegExpMatchArray | null;
         while ((m = pending.match(/^([\s\S]*?[.!?…।])(\s+)/))) {
           speak(m[1]);
@@ -1210,7 +1313,10 @@ export function UltronPage() {
         if (!isSynced()) setLog((l) => l.slice(0, -1)); // standalone: keep the note saying why
         else setLog((l) => [...l.slice(0, -2), { role: 'system', text: `“${text}”은(는) 제 목소리 같아서 넘겼어요.` }]);
       }
-      speak(pending);
+      if (solve) {
+        const verdict = problemSpeech(full);
+        if (verdict) speak(verdict);
+      } else speak(pending);
       await playing;
 
       if (runId !== runIdRef.current) return;
@@ -1313,7 +1419,7 @@ export function UltronPage() {
       };
       // Whisper hallucinates short filler on near-silence; ignore it.
       if (said.length < 2 || /^(thank you\.?|you\.?|bye\.?|\.+)$/i.test(said)) return ignore('잡음 같아서 넘겼어요.');
-      if (settingsRef.current.wakeWord) {
+      if (settingsRef.current.wakeWord === true) {
         // Only the first question needs the wake word; follow-ups within
         // FOLLOW_UP_MS of Ultron finishing a reply are heard directly.
         const awake = Date.now() < awakeRef.current;
@@ -1693,7 +1799,7 @@ export function UltronPage() {
       className={`jv ${onPhone() ? 'jv-phone' : ''} jv-${phase} jv-look-${shown} ${vision && !onPhone() && visionFloat === 'none' ? 'jv-vision-full' : ''} ${vision && visionFloat === 'app' ? 'jv-vision-mini' : ''}`}
       style={{ '--acc': accent } as React.CSSProperties}
     >
-      {vision && onPhone() && <PhoneVision cam={cam} onCam={setCam} onExit={() => setVision(false)} onAsk={ask} />}
+      {vision && onPhone() && <PhoneVision cam={cam} onCam={setCam} onExit={() => setVision(false)} onAsk={ask} solve={solveMode} onSolve={toggleSolve} />}
       {vision && !onPhone() && (
         <VisionMode
           onExit={() => setVision(false)}
@@ -1761,6 +1867,8 @@ export function UltronPage() {
           onLook={() => setLook(look === 'orb' ? 'humanoid' : 'orb')}
           onVision={() => setVision((v) => !v)}
           onSettings={() => setShowSettings(true)}
+          solve={solveMode}
+          onSolve={toggleSolve}
           onCore={onCore}
           onDraft={setDraft}
           onAsk={ask}
@@ -1856,7 +1964,7 @@ export function UltronPage() {
           <div ref={logRef} className="jv-log-body" aria-live="polite">
             {!log.some((l) => l.role !== 'system') && <p className="jv-hint">{transcriptStandbyHint(!!settings.autoListen, !!settings.wakeWord)}</p>}
             {log.map((l, i) => (l.role !== 'system' || isIgnoredNote(l.text)) && (
-              <p key={i} className={`jv-line jv-${l.role}`}>
+              <p key={i} className={`jv-line jv-${l.role}${l.rich ? ' jv-rich' : ''}`}>
                 <b>{l.role === 'user' ? '나' : l.role === 'ultron' ? '구름 자비스' : '시스템'}</b>
                 {l.text || <span className="jv-dots" aria-label="thinking">···</span>}
               </p>
@@ -1897,6 +2005,10 @@ export function UltronPage() {
             )}
             <button className={`jv-vis-pill ${vision ? 'jv-on' : ''}`} onClick={() => setVision((v) => !v)} aria-pressed={vision}>
               <Eye size={16} aria-hidden /> {vision ? '시각 모드 종료' : '시각 모드'}
+            </button>
+            <button className={`jv-vis-pill ${solveMode ? 'jv-on' : ''}`} onClick={() => toggleSolve(!solveMode)} aria-pressed={solveMode}
+              title="문제 풀이 모드: 공식 → 대입 → 최종 답 → 자주 틀리는 함정 순서로 풀고, 음성은 최종 답만 읽어요.">
+              <BookOpen size={16} aria-hidden /> {solveMode ? '문제 풀이 켜짐' : '문제 풀이'}
             </button>
             {!onPhone() && (
               <button
@@ -2141,6 +2253,49 @@ export function UltronPage() {
                 onForget={() => (forgetPcKeys(), savePhoneLink({ ...phoneLink, address: '', key: '', standalone: true, paid: '' }))} />
             )}
 
+            {onPhone() && (
+              <fieldset>
+                <legend>바탕화면 오브</legend>
+                <button className="jv-reset" onClick={() => void toggleOrb()} aria-pressed={orb.on}>
+                  {orb.on ? '바탕화면 오브 끄기' : '바탕화면 오브 켜기'}
+                </button>
+                <p className="jv-hint">
+                  {orb.on
+                    ? '바탕화면에 작은 파란 오브가 떠 있어요. 끌어서 옮기고, 탭하면 구름 자비스가 열려 바로 들을 수 있어요.'
+                    : orb.permission
+                      ? '켜면 바탕화면에 작은 파란 오브가 떠요. 탭하면 구름 자비스가 열려요.'
+                      : '처음 한 번은 Android 설정에서 “다른 앱 위에 표시”를 허용해야 해요. 버튼을 누르면 설정 화면을 열어 드려요.'}
+                </p>
+              </fieldset>
+            )}
+
+            <fieldset>
+              <legend>노트북 (grum-worker)</legend>
+              <label>
+                노트북 주소
+                <input
+                  value={worker.url}
+                  onChange={(e) => setWorker({ ...worker, url: e.target.value, detail: '' })}
+                  onBlur={() => saveWorker(worker)}
+                  placeholder="http://192.168.0.10:8787"
+                  inputMode="url"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                />
+              </label>
+              <button className="jv-reset" onClick={() => void checkWorkerNow()} disabled={workerChecking}>
+                {workerChecking ? '확인 중…' : '상태 확인'}
+              </button>
+              {worker.detail && (
+                <p className="jv-hint" role="status">
+                  {worker.ok ? '연결됨' : '미연결'} · {worker.detail}
+                  {worker.lastCheck ? ` · 마지막 확인 ${clockLabel(worker.lastCheck)}` : ''}
+                </p>
+              )}
+              <p className="jv-hint">노트북에서 켠 grum-worker(구름 일꾼)의 주소를 넣으세요. 키는 이 칸에 저장하지 않아요.</p>
+            </fieldset>
+
             <fieldset>
               <legend>역할 · 말투 · 목소리</legend>
               <label>
@@ -2339,7 +2494,7 @@ export function UltronPage() {
               핸즈프리 (누르지 않아도 자동으로 듣기 시작)
             </label>
             <label className="jv-check">
-              <input type="checkbox" checked={settings.wakeWord} onChange={(e) => update({ wakeWord: e.target.checked })} />
+              <input type="checkbox" checked={settings.wakeWord} onChange={(e) => update({ wakeWord: e.target.checked, wakeOffV: WAKE_OFF_V })} />
               “구름아”로 시작 (30초 안의 후속 질문은 깨우는 말 없이)
             </label>
 
@@ -2507,6 +2662,7 @@ const CSS = `
 .jv-right>.jv-panel{flex:none}
 .jv-log-body{overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding-right:6px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 .jv-line{flex:none;margin:0;font-size:15px;line-height:1.55}
+.jv-line.jv-rich{white-space:pre-line}
 .jv-line b{display:block;font:600 11px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
 .jv-ultron b{color:var(--acc)}
 .jv-system{color:#ffb4a8;font-size:13px}

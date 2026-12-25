@@ -146,6 +146,7 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
 
     private fun startListening(invoke: Invoke) {
         val args = invoke.parseArgs(ListenArgs::class.java)
+        MainActivity.listening = true // 퀵타일이 '듣는 중'으로 보이게
         activity.runOnUiThread {
             if (!SpeechRecognizer.isRecognitionAvailable(activity)) {
                 invoke.reject("This phone has no speech recognizer")
@@ -273,8 +274,15 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve()
     }
 
+    /** 퀵타일·바탕화면 오브가 남긴 "바로 듣기" 신호를 한 번만 돌려준다. */
+    @Command
+    fun launch(invoke: Invoke) {
+        invoke.resolve(JSObject().apply { put("listen", MainActivity.takePendingListen()) })
+    }
+
     @Command
     fun stop(invoke: Invoke) {
+        MainActivity.listening = false
         activity.runOnUiThread {
             recognizer?.cancel()
             answer(pending, "") // the page stops waiting too

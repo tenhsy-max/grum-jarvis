@@ -140,3 +140,53 @@ License and copyright notices stay in `LICENSE` and `NOTICE`.
 ## Tests
 - New: `frontend/src/lib/persona.test.ts`, `frontend/src/lib/voiceFlow.test.ts`.
 - Updated: `frontend/src/lib/brain.test.ts`, `frontend/src/lib/echo.test.ts`, `frontend/src/components/PhoneLink.test.tsx`.
+
+---
+
+# CHANGES — 구름 자비스 수정: TTS 무음 · 호출어 기본 끔 · 후원/유료 UI 제거 · 파일럿 오류
+
+Fork of `codeWithNitish01/OpenUltron` @ `ccca2bf` (Apache-2.0), modified 2026-12-25 (2차).
+
+## TTS 무음 (한국어 답변에 소리가 안 나던 원인)
+- **근본 원인** `frontend/src/pages/UltronPage.tsx` `respond()`의 문장 필터
+  `if (!/[a-z0-9\u0900-\u097f]/i.test(clean)) return;` — 라틴 문자·숫자·데바나가리만 통과시켜
+  **한글만 있는 문장(예: “일어나시는 시간을 확인하고…”)은 `speak()`가 즉시 반환** → `speakNative`가
+  아예 호출되지 않음. `frontend/src/lib/voiceFlow.ts` `hasSpeech()`(`[\p{L}\p{N}]` 유니코드)로 교체.
+- 에러 삼킴 제거: `playBrowser()`의 `.catch(() => undefined)` → `reportTtsError()`가
+  `음성(TTS): …` 짧은 한글 상태 줄을 대화에 표시(15초 내 같은 메시지 중복 생략). `phone.ts` `ttsErrorMessage()`.
+- `android/.../VoicePlugin.kt`: TextToSpeech 초기화 시 `AudioAttributes`(USAGE_MEDIA +
+  CONTENT_TYPE_SPEECH) 지정, 한국어(ko-KR) 우선 `setLanguage` + 반환값(`LANG_MISSING_DATA`/
+  `LANG_NOT_SUPPORTED`) 확인 후 `voices`에서 ko-KR 보이스 선택, 실패 시 한글 안내.
+  `speak()`는 엔진이 막 시작했으면 최대 3초(100ms×30) 재시도, `TextToSpeech.speak()` 반환 `ERROR`와
+  `UtteranceProgressListener.onError(id, code)`·`onError(id)`를 한국어 메시지로 reject.
+  (확인: `ultronvoice` 플러그인은 `android/src-tauri/src/lib.rs` `register_android_plugin("com.ultron.phone", "VoicePlugin")`,
+  `build.rs` InlinedPlugin(`speak` 포함), `capabilities/default.json`의 `ultronvoice:default`로 정상 등록돼 있음.)
+
+## 호출어(웨이크 워드) 기본 끔 · 한글 안내
+- `loadSettings()`: `ultron.grum.wakeOff` 1회 마이그레이션 — 이전 빌드에서 저장된 `wakeWord: true`를
+  `false`로 되돌려 저장. 설정 체크박스로 다시 켜면 그대로 유지됨.
+- “Ignored … (no wake word …)” 등 무시 안내를 한글로: `“said”은(는) 호출어가 없어 넘겼어요 …`,
+  `잡음 같아서 넘겼어요.`, `제 목소리 같아서 넘겼어요.`, `voiceCheck.ts`의 `ignoredNote`/`isIgnoredNote`도 한글.
+
+## 원작자 후원·유료 UI 제거
+- 설정 화면의 `후원` 섹션(`후원 키`·`PRO1....`·`키 추가`·후원 혜택 문구)과 `구름 자비스 후원 ♥` 버튼 삭제.
+- 시작 시 뜨던 후원 팝업(UPI/USDT QR·GitHub 별표)과 관련 CSS 삭제.
+- 파일럿 팝업: `파일럿은 유료 기능이지만, 무료로 드려요.` / `별표 주기` / `커피 한 잔` 제거 →
+  제목 `파일럿`, 안전 수칙과 `파일럿 시작`만 남김(`PhoneHud.tsx`).
+- `useSupporter`/`license`(`PRO1` 키)·`monthStats` UI 참조 제거(라이브러리 파일 자체는 유지).
+  Supabase/텔레메트리 동의 창은 포크에서 이미 무동작(`analytics-invitation.ts`)이라 UI 노출 없음.
+
+## 파일럿 오류 한글화 · 구름(clover) 연결 안내
+- `frontend/src/lib/pilot.ts`: `pilotRoutes()`는 `PilotPlugin.kt`의 `CLOUDS` 화이트리스트 호스트만 넘김.
+  구름(clover) `/v1/chat/completions`는 시스템 프롬프트를 무시하고 구름 말투로 답하므로 파일럿
+  명령(`click #N "…"`)을 만들지 못한다 → `pilotReady()`가 이유를 한글로 안내
+  (“파일럿은 구름(clover) 대화 연결로는 화면을 조작할 수 없어요. 설정 → 내 AI 키에서 무료 키…”).
+- `Pilot couldn’t start. Check your AI key in Settings.` 등 영어 오류 → 한글(`pilot.ts`).
+- `PilotService.kt`/`PilotPlugin.kt`의 사용자에게 보이는 멈춤·안내 문구 한글화(화면 조작 도구 결과
+  `ok`/`tapped` 등 AI가 읽는 문자열은 그대로 유지).
+
+## Tests
+- `frontend/src/lib/voiceFlow.test.ts` `hasSpeech` (한글·힌디어·라틴 통과, 문장부호·이모지만 제외)
+- `frontend/src/lib/phone.test.ts` `ttsErrorMessage`
+- `frontend/src/lib/voiceCheck.test.ts` 한글 ignoredNote
+- `frontend/src/lib/pilot.test.ts` 한글 안내 + 구름(clover) 제외

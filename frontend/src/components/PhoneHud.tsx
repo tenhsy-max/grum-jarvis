@@ -2,7 +2,6 @@ import { onBackButtonPress } from '@tauri-apps/api/app';
 import '@fontsource-variable/geist';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ArrowUp, Camera, Crosshair, MessageSquareText, Mic, Orbit, PersonStanding, Settings2, Square, X } from 'lucide-react';
-import { openKeyPage } from '../lib/brain';
 import { allowPilot } from '../lib/pilot';
 
 /**
@@ -45,8 +44,9 @@ export function PhoneHud(p: {
   vision: boolean;
   pilot: boolean;
   pilotCard: 'old' | 'off' | 'ready' | null; // the pop-up at every switch-on
+  pilotWhy?: string; // why Pilot can't drive right now (e.g. only 구름(clover) is connected)
   onPilot: () => void;
-  onPilotCard: (next: 'close' | 'start' | 'coffee') => void;
+  onPilotCard: (next: 'close' | 'start') => void;
   draft: string;
   orb: ReactNode;
   activity: ReactNode;
@@ -183,14 +183,9 @@ export function PhoneHud(p: {
         <div className="ph-scrim" onClick={() => p.onPilotCard('close')}>
           <section className="ph-sheet ph-pilot" role="dialog" aria-label="파일럿" onClick={(e) => e.stopPropagation()}>
             <header>
-              <h2>파일럿은 유료 기능이지만, 무료로 드려요.</h2>
+              <h2>파일럿</h2>
               <button className="ph-ico" onClick={() => p.onPilotCard('close')} aria-label="닫기"><X size={22} /></button>
             </header>
-            <p>혼자 만드는 앱이에요. 도움이 됐다면 별표 하나면 충분해요(무료).</p>
-            <div className="ph-give">
-              <button onClick={() => void openKeyPage('star')}>⭐ 별표 주기</button>
-              <button onClick={() => p.onPilotCard('coffee')}>☕ 커피 한 잔</button>
-            </div>
             {p.pilotCard === 'old' ? (
               <p>파일럿은 Android 11 이상이 필요해요.</p>
             ) : p.pilotCard === 'off' ? (
@@ -202,6 +197,7 @@ export function PhoneHud(p: {
             ) : (
               <>
                 <p className="ph-fine">파일럿은 화면의 글자를 선택한 AI로 보내요. 보내기·결제·삭제 전에 먼저 물어보고, 비밀번호는 입력하지 않으며, 은행 앱은 건드리지 않아요. STOP으로 멈춰요.</p>
+                {p.pilotWhy && <p className="ph-fine" role="status">{p.pilotWhy}</p>}
                 <button className="ph-start" onClick={() => p.onPilotCard('start')}>파일럿 시작</button>
               </>
             )}
@@ -290,8 +286,6 @@ const CSS = `
 .ph-pilot{height:auto;max-height:86dvh;overflow-y:auto;gap:14px;padding-bottom:max(env(safe-area-inset-bottom),24px)}
 .ph-pilot h2{margin:0;font:500 21px/1.3 "Geist Variable",sans-serif}
 .ph-pilot p{margin:0;padding:0 16px;font-size:16px;line-height:1.5}.ph-pilot .ph-fine{font-size:14px;color:var(--muted)}
-.ph-give{display:flex;gap:8px;padding:0 16px}
-.ph-give button{flex:1;height:48px;border:1px solid var(--edge);border-radius:24px;background:var(--glass);color:var(--text);font:500 15px "Geist Variable",sans-serif}
 .ph-start{height:54px;margin:0 16px;border:0;border-radius:27px;background:var(--text);color:#1a0505;font:600 17px "Geist Variable",sans-serif}
 .ph-empty{margin:auto;max-width:28ch;text-align:center;font-size:16px;line-height:1.5;color:var(--muted)}
 .ph-body .jv-feed{max-height:none;gap:16px}

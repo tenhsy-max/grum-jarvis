@@ -56,7 +56,7 @@ class PilotPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun halt(invoke: Invoke) {
-        PilotService.on?.halt("You stopped me.")
+        PilotService.on?.halt("사용자가 멈춰 달라고 해서 멈췄어요.")
         invoke.resolve()
     }
 

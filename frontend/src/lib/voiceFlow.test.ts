@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decideHeard, earsActive, shouldBargeOnPartial, STOP_WORDS, stripWake, WAKE_RE } from './voiceFlow';
+import { decideHeard, earsActive, hasSpeech, shouldBargeOnPartial, STOP_WORDS, stripWake, WAKE_RE } from './voiceFlow';
 
 describe('STOP_WORDS (Korean + English)', () => {
   it.each(['그만', '그만.', '멈춰줘!', '잠깐만', '됐어', '구름 그만', '스톱', 'stop', 'Ultron wait'])('stops on %s', (s) => {
@@ -7,6 +7,17 @@ describe('STOP_WORDS (Korean + English)', () => {
   });
   it.each(['그만두고 뭐하지', '잠깐 다른 거 물어볼게', '오늘 날씨 알려줘', 'stop the music and tell me a joke'])('does not stop on %s', (s) => {
     expect(STOP_WORDS.test(s)).toBe(false);
+  });
+});
+
+describe('hasSpeech', () => {
+  it('speaks Korean, Hindi and Latin sentences, and skips punctuation-only fragments', () => {
+    expect(hasSpeech('일어나시는 시간을 확인하고, 그 시간을 기준으로 하루 일과를 구성해 드리겠습니다.')).toBe(true);
+    expect(hasSpeech('नमस्ते, मैं आपकी मदद कर सकता हूँ।')).toBe(true);
+    expect(hasSpeech('OK.')).toBe(true);
+    expect(hasSpeech('···')).toBe(false);
+    expect(hasSpeech('…')).toBe(false);
+    expect(hasSpeech('😊')).toBe(false);
   });
 });
 

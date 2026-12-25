@@ -160,9 +160,9 @@ describe('checkNoAudio', () => {
 
 describe('ignoredNote', () => {
   it('asks the owner for a longer answer only when the clip was too short', () => {
-    expect(ignoredNote('yes', { owner: false, short: false })).toBe('Ignored “yes” (not your voice).');
-    expect(ignoredNote('yes', { owner: false, short: true })).toContain('yes, please, Ultron');
-    expect(ignoredNote('yes', { owner: false, short: true })).toContain('type it');
+    expect(ignoredNote('yes', { owner: false, short: false })).toBe('“yes”은(는) 당신 목소리로 들리지 않아서 넘겼어요.');
+    expect(ignoredNote('yes', { owner: false, short: true })).toContain('네, 구름아');
+    expect(ignoredNote('yes', { owner: false, short: true })).toContain('글로 입력');
   });
 
   it('both notes are shown in the transcript, other system lines are not', () => {

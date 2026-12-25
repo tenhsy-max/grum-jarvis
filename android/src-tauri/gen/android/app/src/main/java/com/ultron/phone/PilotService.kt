@@ -59,14 +59,14 @@ class PilotService : AccessibilityService() {
     private val answers = SynchronousQueue<Boolean>()
 
     override fun onServiceConnected() { on = this }
-    override fun onUnbind(intent: Intent?): Boolean { on = null; halt("Pilot was switched off."); return super.onUnbind(intent) }
-    override fun onInterrupt() = halt("Android stopped me.")
+    override fun onUnbind(intent: Intent?): Boolean { on = null; halt("파일럿이 꺼져서 멈췄어요."); return super.onUnbind(intent) }
+    override fun onInterrupt() = halt("Android가 파일럿을 멈췄어요.")
     override fun onAccessibilityEvent(event: AccessibilityEvent?) { lastEvent = SystemClock.uptimeMillis() }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (BuildConfig.DEBUG) android.util.Log.d("UltronPilot", "KEY ${event.keyCode} ${event.action} running=$running")
         if (running && event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && event.repeatCount == 0) {
-            if (event.eventTime - volumeAt < 700) halt("You pressed Volume Down twice, so I stopped.")
+            if (event.eventTime - volumeAt < 700) halt("볼륨 아래 버튼을 두 번 눌러서 멈췄어요.")
             volumeAt = event.eventTime
         }
         return false // the volume still changes
@@ -82,11 +82,11 @@ class PilotService : AccessibilityService() {
     /** Does the request, off the main thread. Returns what to tell the user. */
     fun fly(request: String, routes: List<PilotRoute>): String {
         synchronized(this) {
-            if (running) return "I'm already driving. Press STOP first."
+            if (running) return "이미 파일럿이 조작하고 있어요. 먼저 멈춤(STOP)을 눌러 주세요."
             running = true
             stopped = ""
         }
-        val said = try { drive(request, routes) } catch (e: Stopped) { e.message!! } catch (_: Exception) { "Pilot hit a problem, so I stopped." }
+        val said = try { drive(request, routes) } catch (e: Stopped) { e.message!! } catch (_: Exception) { "문제가 생겨서 파일럿을 멈췄어요." }
         running = false
         show(said, null)
         main.postDelayed({ if (!running) hide() }, 8000)
@@ -104,8 +104,8 @@ class PilotService : AccessibilityService() {
             // Android hides some private screens (passwords, payments) from apps like this one.
             if (screen.items.isEmpty() && screen.pkg != packageName) // read() already looked three times
                 // Nothing at all from the start: an app update can leave Android's switch on but dead.
-                return if (did.isEmpty() && screen.pkg.isEmpty()) "Android isn't showing me your screen. In its Accessibility settings, switch Ultron Pilot off and on again."
-                else "I can't see this screen, Android keeps it private. Please do this part yourself."
+                return if (did.isEmpty() && screen.pkg.isEmpty()) "Android가 화면을 보여 주지 않아요. Android 설정 → 접근성에서 ‘구름 자비스 파일럿’을 껐다가 다시 켜 주세요."
+                else "Android가 이 화면을 가려서 볼 수 없어요. 이 부분은 직접 해 주세요."
             val reply = ask(routes, "Request: $request\n\nDone so far:\n${did.takeLast(12).joinToString("\n").ifEmpty { "(nothing yet)" }}\n\nScreen now:\n${screen.text}")
             if (BuildConfig.DEBUG) android.util.Log.d("UltronPilot", "SCREEN\n${screen.text}\nREPLY\n$reply") // never in a release: screens hold personal text
             var acted = false
@@ -116,7 +116,7 @@ class PilotService : AccessibilityService() {
                 if (step.cmd == "done") {
                     if (acted) break
                     val missing = PilotRules.unproved(step.text, screen.text) ?: return step.text
-                    if (doubted) return "${step.text.trimEnd('.')}. But I can't see $missing on the screen, so please check."
+                    if (doubted) return "${step.text.trimEnd('.')}. 그런데 화면에서 $missing 을(를) 볼 수 없어요. 확인해 주세요."
                     doubted = true
                     did.add("done -> NOT accepted: the screen doesn't show $missing. Read what it shows, and do it again if it's wrong")
                     acted = true
@@ -125,7 +125,7 @@ class PilotService : AccessibilityService() {
                 // The same step on the same screen, three times: it isn't working.
                 same = if (line.trim() + screen.text == last) same + 1 else 1
                 last = line.trim() + screen.text
-                if (same >= 3) return "I tried ${line.trim().take(40)} three times and nothing changed, so I stopped."
+                if (same >= 3) return "${line.trim().take(40)} 을(를) 세 번 해 봤지만 화면이 그대로라 멈췄어요."
                 show(line.trim().take(60), listOf("STOP"))
                 val result = act(step, screen)
                 did.add("${line.trim().take(120)} -> $result")
@@ -137,15 +137,15 @@ class PilotService : AccessibilityService() {
                 if (now.pkg != screen.pkg || !PilotRules.sameControls(screen.items.map { it.label }, now.items.map { it.label })) break
                 screen = now
             }
-            if (!acted) return "I couldn't work out what to do next, so I stopped."
+            if (!acted) return "다음에 무엇을 할지 알아내지 못해서 멈췄어요."
         }
-        return "I stopped after $ROUNDS screens. Tell me if there's more to do."
+        return "화면 ${ROUNDS}번을 본 뒤 멈췄어요. 더 할 일이 있으면 말해 주세요."
     }
 
     private fun check() {
         if (stopped.isNotEmpty()) throw Stopped(stopped)
         if (!getSystemService(PowerManager::class.java).isInteractive || getSystemService(KeyguardManager::class.java).isKeyguardLocked)
-            throw Stopped("The phone locked, so I stopped.")
+            throw Stopped("휴대폰이 잠겨서 멈췄어요.")
     }
 
     // -------------------------------------------------------------- reading
@@ -221,7 +221,7 @@ class PilotService : AccessibilityService() {
 
     private fun guard(pkg: String) {
         if (PilotRules.blocked(pkg, appName(pkg)))
-            throw Stopped("I stay out of money, password and permission screens. Please do that part yourself.")
+            throw Stopped("돈·비밀번호·권한 화면은 건드리지 않아요. 이 부분은 직접 해 주세요.")
     }
 
     // --------------------------------------------------------------- acting
@@ -240,13 +240,13 @@ class PilotService : AccessibilityService() {
                 val label = own(n).ifEmpty { inside(n) } // as it reads now, not as it did before
                 val drafted = screen.items.any { it.node.isEditable && it.node.refresh() && !it.node.isShowingHintText && !it.node.text.isNullOrBlank() && !PilotRules.enterIsSafe(it.label, codeName(it.node)) }
                 if (!n.isEditable && PilotRules.risky(label, codeName(n), drafted) && !yes("Tap \"${label.ifEmpty { "a button with no name" }}\" in ${appName(item.pkg)}?"))
-                    throw Stopped("Okay, I didn't do it.")
+                    throw Stopped("알겠어요, 하지 않았어요.")
                 if (n.refresh() && (press(n) || tap(n))) "tapped \"${PilotRules.redact(label)}\"" else "the tap didn't work"
             }
             "type" -> {
                 val n = item!!.node
-                if (n.isPassword) throw Stopped("That's a password box. Please fill it in yourself.")
-                if (!PilotRules.typable(s.text)) throw Stopped("That looks like a card number. Please type it yourself.")
+                if (n.isPassword) throw Stopped("비밀번호 칸이에요. 직접 입력해 주세요.")
+                if (!PilotRules.typable(s.text)) throw Stopped("카드 번호 같아요. 직접 입력해 주세요.")
                 if (!n.isEditable) return "#${s.id} is not a field"
                 n.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                 if (n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, s.text) })) "ok" else "typing didn't work"
@@ -271,9 +271,9 @@ class PilotService : AccessibilityService() {
     private fun enter(): String {
         val f = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return "no field is selected"
         guard(f.packageName?.toString() ?: "")
-        if (f.isPassword) throw Stopped("That's a password box. Please finish it yourself.")
+        if (f.isPassword) throw Stopped("비밀번호 칸이에요. 직접 마무리해 주세요.")
         if (!PilotRules.enterIsSafe(own(f), codeName(f)) && !yes("Press Enter in ${appName(f.packageName.toString())}? It may send this."))
-            throw Stopped("Okay, I didn't send it.")
+            throw Stopped("알겠어요, 보내지 않았어요.")
         return if (f.refresh() && f.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) "ok" else "Enter didn't work"
     }
 
@@ -298,7 +298,7 @@ class PilotService : AccessibilityService() {
             val want = name.trim().lowercase()
             val (label, pkg) = apps.firstOrNull { it.first.lowercase() == want } ?: apps.filter { want in it.first.lowercase() || it.first.lowercase() in want }.maxByOrNull { it.first.length }
                 ?: return "no app called \"$name\" on this phone"
-            if (PilotRules.blocked(pkg, label)) throw Stopped("I stay out of money, password and permission apps. Please open $label yourself.")
+            if (PilotRules.blocked(pkg, label)) throw Stopped("돈·비밀번호·권한 앱은 건드리지 않아요. $label 은(는) 직접 열어 주세요.")
             packageManager.getLaunchIntentForPackage(pkg) ?: return "$label can't be opened"
         }
         val before = SystemClock.uptimeMillis()
@@ -347,7 +347,7 @@ class PilotService : AccessibilityService() {
             null
         }?.let { return it }
         check()
-        throw Stopped("None of my AIs answered. Try again in a moment.")
+        throw Stopped("AI가 아무도 답하지 않았어요. 잠시 후 다시 해 주세요.")
     }
 
     /** Your yes, on Ultron's own bar. No answer in 30 seconds means no. */
@@ -382,7 +382,7 @@ class PilotService : AccessibilityService() {
             this.text = b
             isAllCaps = false
             filterTouchesWhenObscured = true
-            setOnClickListener { if (b == "STOP") halt("You pressed STOP, so I stopped.") else answers.offer(b == "Yes") }
+            setOnClickListener { if (b == "STOP") halt("멈춤(STOP)을 눌러서 멈췄어요.") else answers.offer(b == "Yes") }
         })
     }
 

@@ -1,7 +1,7 @@
 import { onBackButtonPress } from '@tauri-apps/api/app';
 import '@fontsource-variable/geist';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowUp, Camera, Crosshair, MessageSquareText, Mic, Orbit, PersonStanding, Settings2, Square, X } from 'lucide-react';
+import { ArrowUp, BookOpen, Camera, Crosshair, MessageSquareText, Mic, Orbit, PersonStanding, Settings2, Square, X } from 'lucide-react';
 import { allowPilot } from '../lib/pilot';
 
 /**
@@ -10,7 +10,7 @@ import { allowPilot } from '../lib/pilot';
  * Only the layout lives here: UltronPage keeps the brain, voice and state for PC and phone.
  */
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
-type Line = { role: 'user' | 'ultron' | 'system'; text: string };
+type Line = { role: 'user' | 'ultron' | 'system'; text: string; rich?: boolean };
 export type Sheet = 'chat' | 'activity' | 'pc';
 
 const IDEAS = ['오늘 하루 계획 짜 줘', '오늘 뉴스 뭐 있어?', '새로운 거 하나 쉽게 설명해 줘'];
@@ -56,6 +56,8 @@ export function PhoneHud(p: {
   onLook: () => void;
   onVision: () => void;
   onSettings: () => void;
+  solve: boolean; // 문제 풀이 모드 (전기기기·자격증)
+  onSolve: (v: boolean) => void;
   onCore: () => void;
   onDraft: (s: string) => void;
   onAsk: (s: string) => void;
@@ -71,10 +73,12 @@ export function PhoneHud(p: {
   }, [p.sheet, log]);
 
   const last = log[log.length - 1];
-  const reply = [...log].reverse().find((l) => l.role === 'ultron' && l.text)?.text ?? '';
+  const lastReply = [...log].reverse().find((l) => l.role === 'ultron' && l.text);
+  const reply = lastReply?.text ?? '';
   const asked = [...log].reverse().find((l) => l.role === 'user')?.text ?? '';
   const waiting = phase === 'thinking' && !(last?.role === 'ultron' && last.text);
   const head = p.heard || (waiting ? asked : talked && reply ? reply : p.vision ? '' : greeting(p.callMe));
+  const rich = head === reply && !!lastReply?.rich; // 문제 풀이: 줄바꿈을 살려 읽기 좋게
   const size = head.length < 70 ? 'l' : head.length < 190 ? 'm' : 's';
   const state = { idle: '핵심을 눌러 말하세요', listening: '듣는 중', thinking: p.local ? '이 휴대폰에서 생각 중이에요. 첫 답이 가장 오래 걸려요.' : '생각 중', speaking: '말하는 중' }[phase];
   const busy = phase === 'thinking' || phase === 'speaking';
@@ -121,7 +125,7 @@ export function PhoneHud(p: {
       {(head || note) && (
         <section className="ph-say" aria-live="polite">
           <p className="ph-state">{state}</p>
-          {head && <p className={`ph-head ph-${size} ${waiting ? 'ph-wait' : ''}`}>{head}</p>}
+          {head && <p className={`ph-head ph-${size} ${waiting ? 'ph-wait' : ''}${rich ? ' ph-rich' : ''}`}>{head}</p>}
           {note && <p className="ph-note" role="status">{note}</p>}
         </section>
       )}
@@ -129,12 +133,16 @@ export function PhoneHud(p: {
       {!talked && !p.vision && (
         <div className="ph-ideas">
           <button onClick={p.onVision}><Camera size={16} aria-hidden /> 보이는 것 물어보기</button>
+          <button onClick={() => p.onSolve(!p.solve)} aria-pressed={p.solve}><BookOpen size={16} aria-hidden /> {p.solve ? '문제 풀이 켜짐' : '문제 풀이'}</button>
           <button onClick={p.onPilot}><Crosshair size={16} aria-hidden /> 파일럿: 휴대폰을 대신 조작</button>
           {IDEAS.map((i) => <button key={i} onClick={() => p.onAsk(i)}>{i}</button>)}
         </div>
       )}
 
       <form className={`ph-dock ph-dock-${phase}`} onSubmit={submit}>
+        <button type="button" className={`ph-ico ${p.solve ? 'on' : ''}`} onClick={() => p.onSolve(!p.solve)} aria-pressed={p.solve} aria-label={p.solve ? '문제 풀이 끄기' : '문제 풀이 켜기'}>
+          <BookOpen size={22} />
+        </button>
         <button type="button" className={`ph-ico ${p.vision ? 'on' : ''}`} onClick={p.onVision} aria-pressed={p.vision} aria-label={p.vision ? '카메라 닫기' : '카메라 열기'}>
           <Camera size={22} />
         </button>
@@ -142,7 +150,7 @@ export function PhoneHud(p: {
           <Crosshair size={22} />
         </button>
         <label className="sr-only" htmlFor="ph-input">구름 자비스에게 메시지</label>
-        <input id="ph-input" value={p.draft} onChange={(e) => p.onDraft(e.target.value)} placeholder={p.pilot ? '무엇을 해 드릴까요?' : p.vision ? '이걸 물어보세요' : '구름 자비스에게 물어보세요'} autoComplete="off" enterKeyHint="send" />
+        <input id="ph-input" value={p.draft} onChange={(e) => p.onDraft(e.target.value)} placeholder={p.pilot ? '무엇을 해 드릴까요?' : p.solve ? '문제를 찍거나 붙여넣으세요' : p.vision ? '이걸 물어보세요' : '구름 자비스에게 물어보세요'} autoComplete="off" enterKeyHint="send" />
         {typed ? (
           <button type="submit" className="ph-go" aria-label="보내기"><ArrowUp size={24} /></button>
         ) : (
@@ -168,7 +176,7 @@ export function PhoneHud(p: {
             <div className="ph-body" ref={chatRef} role="tabpanel">
               {p.sheet === 'chat' &&
                 (log.length ? (
-                  log.map((l, i) => <p key={i} className={`ph-msg ph-${l.role}`}>{l.text || '···'}</p>)
+                  log.map((l, i) => <p key={i} className={`ph-msg ph-${l.role}${l.rich ? ' ph-rich' : ''}`}>{l.text || '···'}</p>)
                 ) : (
                   <p className="ph-empty">구름 자비스와 나눈 대화가 여기 쌓여요.</p>
                 ))}
@@ -251,6 +259,8 @@ const CSS = `
 .ph-head{margin:0;max-width:34ch;min-height:0;overflow-y:auto;overflow-wrap:anywhere;text-wrap:balance;font-weight:300;letter-spacing:-.02em;color:var(--text);scrollbar-width:none;animation:ph-up .5s var(--spring)}
 .ph-l{font-size:33px;line-height:1.16}.ph-m{font-size:23px;line-height:1.32;letter-spacing:-.01em}.ph-s{max-height:30dvh;font-size:18px;line-height:1.45;font-weight:400;letter-spacing:0;text-wrap:pretty}
 .ph-wait{background:linear-gradient(100deg,rgba(255,243,240,.62) 35%,#fff 50%,rgba(255,243,240,.62) 65%) 0/260% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:ph-shine 1.7s linear infinite}
+.ph-head.ph-rich{max-width:100%;max-height:38dvh;overflow-y:auto;font-size:17px;line-height:1.5;font-weight:400;letter-spacing:0;text-align:left;text-wrap:pretty;white-space:pre-line;animation:none}
+.ph-msg.ph-rich{white-space:pre-line}
 @keyframes ph-shine{from{background-position:130% 0}to{background-position:-30% 0}}
 @keyframes ph-up{from{opacity:0;transform:translateY(14px)}}
 .ph-note{margin:14px 0 0;padding:10px 16px;border-radius:16px;background:var(--glass);font-size:14px;line-height:1.45;color:var(--text)}

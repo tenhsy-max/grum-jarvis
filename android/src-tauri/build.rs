@@ -8,7 +8,7 @@ fn main() {
     };
     tauri_build::try_build(
         tauri_build::Attributes::new()
-            .plugin("ultronvoice", plugin(&["listen", "speak", "hush", "stop", "qr"]))
+            .plugin("ultronvoice", plugin(&["listen", "speak", "hush", "stop", "qr", "launch"]))
             .plugin(
                 "ultronbrain",
                 plugin(&[
@@ -26,7 +26,7 @@ fn main() {
                 ]),
             )
             .plugin("ultronpilot", plugin(&["state", "allow", "fly", "halt"]))
-            .plugin("ultroncommand", plugin(&["run", "lookup"])),
+            .plugin("ultroncommand", plugin(&["run", "lookup", "orb"])),
     )
     .expect("tauri build");
 }

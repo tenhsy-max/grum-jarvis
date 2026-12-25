@@ -33,7 +33,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** An AI to ask: the address, key and settings the app already uses for chat. */
-class PilotRoute(val url: String, val key: String, val body: JSONObject)
+class PilotRoute(val url: String, val key: String, val body: JSONObject, val mode: String = "")
 
 /**
  * Pilot on the phone: reads the screen as a numbered list, asks the AI for the next steps, does them.
@@ -331,8 +331,11 @@ class PilotService : AccessibilityService() {
                 c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json")
                 c.setRequestProperty("Authorization", "Bearer ${r.key}")
+                // 구름(clover) 파일럿 패스스루: 헤더와 본문 모두에 표시한다.
+                if (r.mode.isNotEmpty()) c.setRequestProperty("X-Grum-Mode", r.mode)
                 val messages = JSONArray().put(JSONObject().put("role", "system").put("content", PilotRules.PROMPT)).put(JSONObject().put("role", "user").put("content", user))
                 val body = JSONObject(r.body.toString()).put("messages", messages).put("stream", false)
+                if (r.mode.isNotEmpty()) body.put("mode", r.mode)
                 c.outputStream.use { it.write(body.toString().toByteArray()) }
                 if (c.responseCode != 200) return@twice null
                 val text = JSONObject(c.inputStream.bufferedReader().readText()).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")

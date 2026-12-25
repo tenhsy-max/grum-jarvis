@@ -19,6 +19,7 @@ class RouteArgs {
     var url: String = ""
     var key: String = ""
     var body: String = ""
+    var mode: String = "" // "pilot": 구름(clover) 파일럿 패스스루 (X-Grum-Mode 헤더로 전달)
 }
 
 @InvokeArg
@@ -49,7 +50,7 @@ class PilotPlugin(private val activity: Activity) : Plugin(activity) {
         val args = invoke.parseArgs(FlyArgs::class.java)
         val service = PilotService.on ?: return invoke.reject("off")
         val routes = args.routes.filter { val u = Uri.parse(it.url); u.scheme == "https" && u.authority in CLOUDS && u.path?.endsWith("/chat/completions") == true }
-            .map { PilotRoute(it.url, it.key, JSONObject(it.body)) }
+            .map { PilotRoute(it.url, it.key, JSONObject(it.body), it.mode) }
         if (routes.isEmpty() || args.request.isBlank()) return invoke.reject("no AI")
         work.execute { invoke.resolve(JSObject().apply { put("said", service.fly(args.request, routes)) }) }
     }
@@ -61,6 +62,6 @@ class PilotPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private companion object {
-        val CLOUDS = setOf("integrate.api.nvidia.com", "openrouter.ai", "generativelanguage.googleapis.com", "api.anthropic.com", "api.openai.com", "api.z.ai")
+        val CLOUDS = setOf("integrate.api.nvidia.com", "openrouter.ai", "generativelanguage.googleapis.com", "api.anthropic.com", "api.openai.com", "api.z.ai", "si-character-server.seacat.workers.dev")
     }
 }

@@ -190,3 +190,84 @@ Fork of `codeWithNitish01/OpenUltron` @ `ccca2bf` (Apache-2.0), modified 2026-12
 - `frontend/src/lib/phone.test.ts` `ttsErrorMessage`
 - `frontend/src/lib/voiceCheck.test.ts` 한글 ignoredNote
 - `frontend/src/lib/pilot.test.ts` 한글 안내 + 구름(clover) 제외
+
+---
+
+# v3 — 속도·정확도·효율 묶음 (2026-12-25)
+
+## 1. “구름아” 없이도 바로 말하기 (호출어 게이트 제거 강화)
+- 원인: 이전 1회 플래그(`localStorage.ultron.grum.wakeOff`)만 보고 리셋했는데, 그 플래그가 이미 `1`인데도
+  `ultron.settings`에 `wakeWord: true`가 남아 있으면 마이그레이션이 영영 건너뛰어져 호출어 안내가 계속 떴다.
+- `frontend/src/lib/wakeWord.ts` 신규: 리셋 여부를 **설정 자체의 버전(`wakeOffV: 2`)**으로 판단.
+  - 예전 빌드의 `wakeWord: true`는 새 버전 첫 실행에서 무조건 한 번 `false`로 저장되고 이전 플래그는 삭제.
+  - 설정 체크박스로 사용자가 다시 켜면 `wakeOffV`가 함께 저장되어 유지됨.
+  - 문자열 `"true"`·숫자 `1` 같은 비불리언 값은 절대 호출어로 인정하지 않음.
+- `UltronPage.handleHeard`: `wakeWord === true`일 때만 호출어 검사 → `false`면 호출어 때문에 `넘겼어요`가 뜨지 않음.
+- 구름(clover) 서버에는 `/v1/ultron/voice/check`가 없어 404가 나는데, 매 문장마다 두 번씩 왕복하던 것을
+  한 번 404를 본 뒤엔 바로 통과하도록 캐시(`voiceCheck.ts`, `resetVoiceCheckCache`는 테스트용).
+
+## 2. 초고속 0.1초 한글 단축 명령 (서버 호출 0회·무료)
+- `frontend/src/lib/quickCommands.ts` 신규 (+ `quickCommands.test.ts` 52 cases):
+  - 시각: “몇 시”, “지금 시간”, “시간 알려줘” … → 한국 시간(Asia/Seoul) 즉시 답·발화.
+  - 날짜: “오늘 며칠”, “몇 월 며칠”, “무슨 요일”, “오늘 날짜” … → 정확한 한국 날짜·요일
+    (`오늘은 2026년 12월 25일 금요일이에요.` — “2024년 5월 29일” 환각 차단).
+  - 앱 열기: “카톡 열어”, “유튜브 열어”, “구름 열어”, “설정 열어”, “와이파이 설정 열어줘” …
+    → 기존 `CommandPlugin.kt` `open`/`settings`로 연결.
+  - 알람·타이머: “7시에 알람”, “오후 7시 알람 맞춰줘”, “10분 타이머”, “5분 후에 알려줘” …
+    배터리·손전등·볼륨·음소거·음악 재생/멈춤/다음 곡도 한글 패턴으로 연결.
+- `CommandPlugin.kt`가 돌려주는 안내 문구를 한국어로 바꿈 (`“오후 7시 0분에 알람을 맞췄어요.”` 등,
+  새 `clockKo()`·`spanKo()`).
+
+## 3. 날짜/시간 컨텍스트 주입 · 속도 최적화
+- `quickCommands.nowContext()`: `[지금 시각] 2026년 12월 25일 금요일 12:34 (한국 시간, Asia/Seoul)` 한 줄을
+  모든 질문의 시스템 메시지에 포함(구름 clover·무료 AI·PC 공통) — 서버 환각에 대한 이중 안전장치.
+- 같은 문장이 0.9초 안에 두 번 들어오면(더블 탭·인식 중복) 한 번만 처리(`lastAskRef`).
+- clover에는 목소리 확인 API가 없으므로 그 왕복을 1회로 줄임(위 1항).
+
+## 4. 전기기기·자격증 ‘문제 풀이’ 모드
+- `frontend/src/lib/problemSolve.ts` 신규 (+ test): 전용 프롬프트
+  (`공식 → 대입 → 최종 답(굵게) → 자주 틀리는 함정`), 화면용 `problemDisplay()`(줄바꿈 유지·마크다운 기호 제거),
+  음성용 `problemSpeech()`(‘최종 답’ 한 줄만, 두 문장·120자 이내).
+- `UltronPage`: 토글(`ultron.grum.solve`) 상태를 시스템 프롬프트에 추가, 스트리밍 중에는 문장 발화를 멈추고
+  끝나면 최종 답만 짧게 읽음. 결과 줄은 `rich`로 표시해 줄바꿈을 살려 표시(PC 로그 `.jv-rich`, 폰 `ph-rich`).
+- UI: 폰 하단 독에 `문제 풀이`(BookOpen) 토글, 카메라 화면 칩 `문제 풀이`(한 번에 켜고 “이 문제 풀어 줘.” 전송),
+  PC 코어 아래 `문제 풀이` pill, 시작 추천 칩에도 추가.
+
+## 5. 노트북 `grum-worker` 연결 칸
+- `frontend/src/lib/grumWorker.ts` 신규 (+ test): 주소 저장(`localStorage.ultron.grum.worker`),
+  `http(s)`만 허용, `상태 확인`은 `/health` → 루트 순서로 **3초 타임아웃**(`AbortSignal.timeout(3000)`),
+  연결/미연결 + 사유 + 마지막 확인 시각(`clockLabel`) 표시. **키 하드코딩 없음**.
+- `UltronPage` 설정 드로어에 `노트북 (grum-worker)` 필드셋(주소 입력 + 상태 확인).
+  원작자 PC 페어링(`PhoneLinkSettings`)은 그대로 두고 그 아래에 추가.
+
+## 6. 구름 열쇠 하나로 파일럿까지 (clover 파일럿 패스스루)
+- `frontend/src/lib/pilot.ts`: `CLOVER_PILOT_HOST`(`si-character-server.seacat.workers.dev`)를
+  드라이빙 호스트에 추가, clover 경로에는 `mode: 'pilot'`을 실어 보냄. `pilotReady()`는 clover 열쇠만 있어도 허용.
+- `PilotPlugin.kt`: `CLOUDS`에 clover 호스트 추가, `RouteArgs.mode` 전달.
+- `PilotService.kt`: `PilotRoute.mode`가 있으면 `X-Grum-Mode: pilot` 헤더 + 본문 `mode: 'pilot'` 전송.
+- clover 서버 패스스루가 아직 배포되지 않아 명령 형식이 아닌 답이 오면 친절한 한글 안내(`pilot.ts` `CLOVER_NOT_READY`).
+- `pilot.test.ts` 갱신(clover 허용 + 미배포 안내).
+
+## 7. 퀵타일 원탭 호출 · 바탕화면 파란 오브 (Android Kotlin, 1차)
+- `QuickTileService.kt` 신규: 상단 빠른 설정 `구름 자비스` 타일. 누르면 `MainActivity.askListen()` +
+  `startActivityAndCollapse(PendingIntent)`(Android 14+) / `Intent`(이하)로 앱을 열고 바로 듣기 시작.
+  `MainActivity.listening`에 따라 STATE_ACTIVE/INACTIVE·부제 `듣는 중`/`탭해서 말하기`.
+- `OrbOverlayService.kt` 신규: `SYSTEM_ALERT_WINDOW`가 있으면 작은 반투명 파란 오브(방사형 그라디언트 64dp)를
+  `TYPE_APPLICATION_OVERLAY`로 띄움. 드래그 이동, 탭하면 앱 열고 바로 듣기. `onDraw`로 직접 그림.
+- `MainActivity.kt`: `EXTRA_LISTEN`·`pendingListen`·`listening`, `askListen()`/`takePendingListen()` 추가
+  (Activity 라이프사이클 override 없이 동작 — TauriActivity의 final 메서드 위험 회피).
+- `VoicePlugin.kt`: `launch` 커맨드(신호 1회 소비), `listen` 때 `listening=true`, `stop` 때 `false`.
+- `CommandPlugin.kt`: `orb` 커맨드(`status|on|off|permission`) — 권한 없으면 `Settings.ACTION_MANAGE_OVERLAY_PERMISSION`
+  설정 화면을 엶.
+- `AndroidManifest.xml`: `SYSTEM_ALERT_WINDOW` 권한, `QuickTileService`(`BIND_QUICK_SETTINGS_TILE` + `QS_TILE`),
+  `OrbOverlayService` 등록. `strings.xml` `tile_name`.
+- `build.rs`: InlinedPlugin 커맨드 목록에 `ultronvoice.launch`, `ultroncommand.orb` 추가.
+- `UltronPage`: 폰에서 0.7초 간격 + 앱 복귀 시 `takeLaunchListen()`을 확인해 바로 듣기 시작,
+  설정의 `바탕화면 오브` 필드셋으로 켜기/끄기(권한 없으면 안내 + 설정 열기).
+
+## Tests
+- 신규: `quickCommands.test.ts`(52), `problemSolve.test.ts`(3), `grumWorker.test.ts`(5), `wakeWord.test.ts`(3)
+- 갱신: `pilot.test.ts`(clover 허용·미배포 안내), `voiceCheck.test.ts`(voice-check 404 캐시)
+- `npx tsc -b --force` 통과 · `npx vitest run` 48 files / 393 tests 통과 · `npm run build:tauri` 통과
+- Kotlin: `kotlinc` 컴파일 체크(android-36/android.jar + Tauri/ZXing/androidx 스텁) 0 errors —
+  MainActivity, QuickTileService, OrbOverlayService, VoicePlugin, CommandPlugin, PilotPlugin, PilotService, PilotRules

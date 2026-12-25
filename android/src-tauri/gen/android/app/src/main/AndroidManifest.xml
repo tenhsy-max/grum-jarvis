@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- "Wake me at 7": hands it to your clock app. Android grants this without asking. -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <!-- 바탕화면 파란 오브 (OrbOverlayService.kt): Android 설정의 “다른 앱 위에 표시”에서 허용 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <!-- Android 11+ hides other apps: let VoicePlugin find the speech services. -->
@@ -51,6 +53,23 @@
             <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/pilot" />
         </service>
+
+        <!-- 상단 빠른 설정의 '구름 자비스' 타일: 누르면 앱이 열리고 바로 듣기 시작 -->
+        <service
+            android:name=".QuickTileService"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/tile_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+            <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="false" />
+        </service>
+
+        <!-- 바탕화면 위 작은 파란 오브 (1차): SYSTEM_ALERT_WINDOW 권한이 있을 때만 뜬다 -->
+        <service
+            android:name=".OrbOverlayService"
+            android:exported="false"
+            android:label="@string/tile_name" />
 
         <!-- Gemma on the phone's graphics chip, where there is one. -->
         <uses-native-library android:name="libvndksupport.so" android:required="false" />

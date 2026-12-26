@@ -375,3 +375,39 @@ Fork of `codeWithNitish01/OpenUltron` @ `ccca2bf` (Apache-2.0), modified 2026-12
 - JUnit `DiveRulesTest` +4건(23 → 27): 원래 음량 백업·1회 복원 · 홀드 상수/grace · 연속 잠금/말하는 중 잠금 금지/연장 · 음악 예외(비프음 잔여 vs 진짜 재생)
 - `npx tsc -b` 통과 · `TZ=UTC npx vitest run` 통과(dive.test.ts 갱신: 연속 잠금 · setStreamVolume 백업/복원 · DICTATE_BEEP extra)
 - Kotlin `kotlinc` 24파일 0 errors · JUnit 통과
+
+---
+
+# CHANGES — 🎙️ 다이브 듣기 = AudioRecord + RMS VAD + 구름 받아쓰기 (/v1/transcribe) — SpeechRecognizer 삑 소리 원천 제거 (2026-12-26)
+
+실기기 확정(A42, `v1.0.4-b23`): `STREAM_SYSTEM` · `STREAM_NOTIFICATION` · `STREAM_MUSIC` 3개를 연속 0으로 잠가도 소리가 났고,
+사용자는 **"듣기 모드 켰을 때만"** 소리가 난다고 확정. 원인은 `DiveService.kt` 가 `SpeechRecognizer` 를 0.35~1초마다 무한 재시작하며
+OS 시스템 비프음을 반복 재생한 것. → 듣기를 통째로 `AudioRecord` + VAD + 기존 구름 서버 무료 받아쓰기 창구로 바꿈.
+
+## Changed (Android Kotlin)
+- **새 `DiveAudioRules.kt`** (순수 Kotlin, android.* 없음 — JVM JUnit `DiveAudioRulesTest.kt` 17건):
+  - `SAMPLE_RATE=16000` · `CHANNELS=1` · `BITS_PER_SAMPLE=16` · 20ms 프레임(320샘플/640바이트).
+  - `DiveAudioVad`: RMS dBFS(`rmsDbfs`) · 배경 소음 바닥 자동 적응(내릴 땐 빠르게 0.30, 올릴 땐 천천히 0.03 · `ABS_MIN_DB=-50` · `MARGIN_DB=9`) ·
+    시작 3프레임(60ms) 확인 · 무음 `SILENCE_END_MS=1100` 종료 · 최소 `MIN_SPEECH_MS=350` 미만 `TOO_SHORT` 로 버림 ·
+    최대 `MAX_SPEECH_MS=12000` 에서 끊음 · 0.2초 미리 담기(preroll) · 꼬리 0.1초 유지 · 시작 직후 12프레임 워밍업(가장 조용한 프레임으로 소음 바닥 결정).
+  - `wavFromPcm` (44바이트 RIFF/WAVE/fmt/data · 16kHz 모노 16bit in-memory WAV) · `pcm16Le` · `sttUrl({base}/transcribe)` ·
+    `sttRequestBody({audio: data:audio/wav;base64,…, language: ko})` · `parseTranscript` · `parseSttError` · `sttBackoffMs`(4→12→30→60초).
+- **새 `DiveAudioListener.kt`**: `AudioRecord`(VOICE_RECOGNITION → MIC 폴백, 16kHz 모노 PCM16) 연속 스트림을 캡처 스레드("grum-dive-audio")에서 읽어요.
+  - 말소리 시작 → `onSpeechStart` · 발화 끝 → 그 구간만 in-memory WAV 로 만들어 `POST {base}/transcribe`(`Authorization: Bearer 열쇠`, 앱 설정의 구름 열쇠 그대로) →
+    `onTranscript(text)`. 받아쓰는 동안 AudioRecord 버퍼에 쌓인 소리는 비워요.
+  - TTS 로 말하는 중(`isSpeaking`)에는 프레임을 버리고 VAD 를 초기화해 자기 목소리 에코를 막아요(+ 말 끝나고 `SPEECH_RESUME_MS=300` 여유).
+  - 일시 오류(네트워크·429 한도 등)는 `sttBackoffMs` 만큼 쉬었다가 다시 보내요(폭주 루프 없음 · 안내 1회). 열쇠 거부(401/403)·마이크 권한 없음·마이크 실패만 `onFatal`.
+  - 열쇠·소리·받아쓴 글자는 로그에 남기지 않고, redirect 를 따르지 않아요.
+- **`DiveService.kt`**:
+  - `SpeechRecognizer` · `RecognitionListener` · `RecognizerIntent` · `startListening` · `cancelListening` · 무한 재시작 루프(`listenNow`/`startListen`/`onSilence`/`handleListenError`)를 **모두 삭제**.
+  - `ensureListening()`: 구름 열쇠가 있으면 `DiveAudioListener.start()`(이미 들으면 그대로) — 없으면 소리 없는 안내 한 번 + 3초마다 조용히 열쇠 재확인(`keyPoll`), `SpeechRecognizer` 로 돌아가지 않음.
+  - `onSpeechStart` → 배지 "말 듣는 중…" · `onTranscript` → 기존 `handleUtterance` · `onListenNotice` → 말풍선 안내 · `onListenFatal` → `stopNow`.
+  - `handleUtterance`: 빈 글자/`ROUTE_IGNORE` 는 조용히 돌아가요(계속 듣기). `end()` · `onDestroy()` 에서 `stopAudioListener()` 로 마이크를 반드시 놓음.
+  - **볼륨 강제 조작 코드 삭제**: `ChimeGuard` 사용 · `holdChime`/`tickChime`/`applyChime`/`restoreChime`/`releaseChimeSoon` · `musicWatch` · `ADJUST_MUTE` · `setStreamVolume` 모두 제거 — 이제 어떤 스트림도 음소거하지 않아요.
+- **`DiveRules.kt`**: `ChimeGuard` · `CHIME_*` · `musicIsReallyPlaying`/`MUSIC_BUSY_MS` · `EXTRA_DICTATE_BEEP` · `ERR_*`/`isSilenceError`/`isFatalListenError` · `silenceBackoffMs`/`retryBackoffMs`/`silenceCount`/`endsAfterSilence` · `LISTEN_*_LENGTH_MS` 정리. `LISTEN_AFTER_SPEECH_MS=250` 만 유지.
+- **`frontend/src/lib/dive.test.ts`**: 옛 삑 소리/ChimeGuard 단언을 새 듣기 구조(AudioRecord 연속 스트림 · VAD 규칙 · `/v1/transcribe` 호출 · SpeechRecognizer 부재 · TTS 중 프레임 무시)로 교체.
+- `README-GRUM.md` 다이브 항목 갱신. `build.gradle.kts` · `.github/workflows/android-apk.yml` · 고정 서명 지문은 건드리지 않음.
+
+## Tests / 검증
+- Kotlin `kotlinc` 0 errors · JUnit **77/77 통과** (`DiveAudioRulesTest` 신규 17건: 설정·타이밍·RMS·PCM16LE·WAV 헤더·무음 무시·시작/끝/잘라내기·0.35초 미만 버림·12초 강제 종료·소음 적응·절대 하한·리셋·워밍업·STT URL/본문/글자/오류/백오프)
+- `npx tsc -b` 통과 · `TZ=UTC npx vitest run` **57 files / 547 tests 통과**

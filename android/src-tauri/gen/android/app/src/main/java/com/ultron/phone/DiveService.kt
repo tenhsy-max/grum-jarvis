@@ -171,11 +171,28 @@ class DiveService : AccessibilityService() {
     private var silent = 0
     private var errRetry = 0
     /**
-     * 삑 소리 잠금 상태 — STREAM_SYSTEM · STREAM_NOTIFICATION · STREAM_MUSIC 만, 그리고 아주 잠깐만 잠가요.
+     * 삑 소리 잠금 상태 — STREAM_SYSTEM · STREAM_NOTIFICATION · STREAM_MUSIC 만, 듣는 동안 연속으로 잠가요.
      * STREAM_ALARM · STREAM_RING · STREAM_VOICE_CALL 은 건드리지 않아요.
      */
     private val chime = DiveRules.ChimeGuard(listOf(AudioManager.STREAM_SYSTEM, AudioManager.STREAM_NOTIFICATION, AudioManager.STREAM_MUSIC))
     private val chimeRestore = Runnable { restoreChime() }
+    private val chimeTick = Runnable { tickChime() }
+    /** 잠금 만료 시각(uptimeMillis) · 이번 연속 잠금을 시작한 시각(0 = 잠그는 중 아님) */
+    private var chimeHoldUntil = 0L
+    private var chimeHeldSince = 0L
+    /** 마지막으로 음성 인식기 콜백을 받은 시각 — 감시 타이머가 멈춘 인식기를 걸러내요. */
+    @Volatile private var lastListenCbAt = 0L
+    /** 진짜 미디어(음악·영상)가 계속 재생되기 시작한 시각(0 = 재생 중 아님) */
+    private var musicActiveSince = 0L
+    private val musicWatch = object : Runnable {
+        override fun run() {
+            val am = audioManager()
+            val on = am != null && mediaElsewhereActive(am)
+            val now = SystemClock.uptimeMillis()
+            if (!on) musicActiveSince = 0L else if (musicActiveSince == 0L) musicActiveSince = now
+            main.postDelayed(this, DiveRules.CHIME_TICK_MS)
+        }
+    }
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     @Volatile private var speakingHint = false
@@ -199,6 +216,8 @@ class DiveService : AccessibilityService() {
         on = this
         DiveOverlay.attach(this)
         initTts()
+        main.removeCallbacks(musicWatch)
+        main.post(musicWatch) // 진짜 음악 재생 여부를 재려면 다이브 밖에서도 계속 봐요
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -217,6 +236,7 @@ class DiveService : AccessibilityService() {
         sr = null
         runCatching { tts?.shutdown() }
         tts = null
+        main.removeCallbacks(musicWatch)
         main.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
@@ -284,6 +304,7 @@ class DiveService : AccessibilityService() {
         cancelListening()
         stopSpeaking()
         if (chime.isHolding()) releaseChimeSoon() // 취소 삑까지 300ms 덮은 뒤 반드시 되돌려요
+        else { chimeHoldUntil = 0L; chimeHeldSince = 0L; main.removeCallbacks(chimeTick) }
         DiveOverlay.dismissAll()
         val msg = DiveRules.clean(why0, 120).ifEmpty { "다이브를 멈췄어." }
         if (was) {
@@ -370,6 +391,7 @@ class DiveService : AccessibilityService() {
         runCatching {
             r.setRecognitionListener(listenerFor(token))
             holdChime(DiveRules.CHIME_START_HOLD_MS) // startListening 이 내는 삑 소리를 잠가요
+            lastListenCbAt = SystemClock.uptimeMillis()
             r.startListening(
                 Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -380,6 +402,8 @@ class DiveService : AccessibilityService() {
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, DiveRules.LISTEN_MIN_LENGTH_MS)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, DiveRules.LISTEN_COMPLETE_SILENCE_MS)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, DiveRules.LISTEN_POSSIBLY_COMPLETE_SILENCE_MS)
+                    // 알려진 비프음 무음 extra — 지원하는 인식기(구글 음성 서비스 등)에선 비프음이 꺼져요(모르는 기기는 무시해요).
+                    putExtra(DiveRules.EXTRA_DICTATE_BEEP, false)
                 },
             )
             listening = true
@@ -392,16 +416,18 @@ class DiveService : AccessibilityService() {
     private fun listenerFor(token: Int) = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
             // 마이크가 준비됐어요 = 듣기가 막 시작됐어요. 재시도 횟수를 되돌리고 시작 삑 소리를 덮어요.
+            lastListenCbAt = SystemClock.uptimeMillis()
             errRetry = 0
             holdChime(DiveRules.CHIME_READY_HOLD_MS)
         }
 
         override fun onBeginningOfSpeech() { heardSpeech() }
-        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onRmsChanged(rmsdB: Float) { lastListenCbAt = SystemClock.uptimeMillis() }
         override fun onBufferReceived(buffer: ByteArray?) {}
 
         override fun onEndOfSpeech() {
             // 말이 끝났어요 — 결과·오류 삑 소리가 이어서 나요.
+            lastListenCbAt = SystemClock.uptimeMillis()
             holdChime(DiveRules.CHIME_STOP_HOLD_MS)
         }
 
@@ -409,28 +435,32 @@ class DiveService : AccessibilityService() {
 
         override fun onPartialResults(partialResults: Bundle?) {
             if (token != listenToken) return
+            lastListenCbAt = SystemClock.uptimeMillis()
             val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
             if (text.isNotBlank()) onPartial(text)
         }
 
         override fun onResults(results: Bundle?) {
             if (token != listenToken) return
+            lastListenCbAt = SystemClock.uptimeMillis()
             listening = false
-            holdChime(DiveRules.CHIME_RESULT_HOLD_MS)
+            holdChime(DiveRules.chimeAfterResultMs())
             val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
             handleUtterance(text)
         }
 
         override fun onError(error: Int) {
             if (token != listenToken) return
+            lastListenCbAt = SystemClock.uptimeMillis()
             listening = false
-            holdChime(DiveRules.CHIME_RESULT_HOLD_MS)
+            holdChime(DiveRules.chimeAfterResultMs())
             handleListenError(error)
         }
     }
 
     /** 말소리를 들었어요(발화 시작·부분 결과·알아들은 발화) → 침묵 횟수·재시도 횟수를 0으로 되돌려요. */
     private fun heardSpeech() {
+        lastListenCbAt = SystemClock.uptimeMillis()
         silent = 0
         errRetry = 0
     }
@@ -611,54 +641,118 @@ class DiveService : AccessibilityService() {
         else main.post { runCatching { sr?.cancel() } }
     }
 
-    // ────────────────────────────── 🔇 삑 소리 잠깐 끄기 (SpeechRecognizer 알림음) ──────────────────────────────
+    // ────────────────────────────── 🔇 삑 소리 완전 무음 (SpeechRecognizer 알림음) ──────────────────────────────
     //
     // Android 의 SpeechRecognizer 는 듣기를 시작하고 끝낼 때마다 시스템 삑 소리를 내요.
-    // 다이브는 이걸 계속 반복하니까 그 소리가 거슬려요. 그래서 듣기 시작(onReadyForSpeech)과
-    // 끝(onEndOfSpeech·onResults·onError) 바로 그 순간에만 시스템·알림·미디어 스트림을 잠깐 끄고 곧바로 되돌려요.
-    //  - STREAM_MUSIC(TTS·음악): 삑이 미디어 스트림으로 나는 기기(구글 음성 서비스가 많은 기기)도 덮으려고 넣었어요.
-    //    단, 지금 음악·영상이 나고 있으면(isMusicActive) 건드리지 않고, TTS 로 말하는 중(isSpeaking)에는 절대 잠그지 않아요.
+    // 실기기 제보(갤럭시 A42, 2026-12-26): "말할 때마다 소리나는데" — 시스템 음량을 0으로 내려도 들려요(STREAM_MUSIC · STREAM_NOTIFICATION 쪽).
+    //  - 듣는 동안(startListen ~ onResults/onError + CHIME_GRACE_MS) STREAM_SYSTEM · STREAM_NOTIFICATION · STREAM_MUSIC 을
+    //    연속으로 잠가요: 콜백마다 holdChime 으로 만료 시각을 늘리고, chimeTick 이 듣는 동안(listening) 만료를 계속 미뤄요.
+    //    인식기 콜백이 CHIME_LISTEN_WATCHDOG_MS 없으면(멈춘 인식기) 안전하게 스스로 풀어요.
+    //  - 잠그기: ADJUST_MUTE → (삼성 One UI 에서 무시되면) setStreamVolume(..., 0, 0) — 잠그기 전 원래 음량을 백업해 두고
+    //    복원 때 ADJUST_UNMUTE + setStreamVolume(원래 음량, 0) 로 되돌려요(chime.drainRestore).
+    //  - TTS 로 말하는 중(isSpeaking)에는 절대 잠그지 않아요: speak() 맨 앞에서 restoreChime() 하고,
+    //    TTS 가 끝나 다시 듣기 시작할 때 holdChime 이 다시 잠가요.
+    //  - STREAM_MUSIC 은 사용자가 진짜 음악·영상을 듣는 중(MUSIC_BUSY_MS 넘게 계속 재생)일 때만 예외예요 —
+    //    직전 비프음으로 잠깐 켜지는 isMusicActive(잔여)나 TTS(USAGE_MEDIA + CONTENT_TYPE_SPEECH)는 음악으로 치지 않아요.
     //  - STREAM_ALARM · STREAM_RING · STREAM_VOICE_CALL 은 잠그지 않아요.
-    //  - 이미 주인이 꺼 둔 스트림(isStreamMute)은 건드리지 않고, 내가 끈 것만 되돌려요(DiveRules.ChimeGuard).
-    //  - 방해 금지(DND)에서는 adjustStreamVolume 이 SecurityException 을 던질 수 있어 runCatching 으로 감싸고, 실패한 스트림은 기억에서 빼요.
+    //  - 이미 주인이 꺼 둔 스트림(isStreamMute)은 건드리지 않고, 내가 잠근 것만 한 번만 되돌려요(DiveRules.ChimeGuard).
+    //  - 방해 금지(DND)에서는 SecurityException 이 날 수 있어 runCatching 으로 감싸고, 실패한 스트림은 기억에서 빼요.
     //  - TTS 로 말하기 전(speak) · 다이브가 멈출 때(end) · 서비스가 사라질 때(onDestroy) 반드시 되돌려요.
 
     private fun audioManager(): AudioManager? =
         runCatching { getSystemService(Context.AUDIO_SERVICE) as? AudioManager }.getOrNull()
 
-    /** 지금부터 ms 동안 알림음을 잠가요. 이미 잠가 둔 스트림은 그대로 두고 복구 시각만 늘려요. */
-    private fun holdChime(ms: Long) {
-        if (!active || isSpeaking()) return
-        val am = audioManager()
-        if (am != null) {
-            for (s in chime.streams) {
-                // 이미 꺼 둔 스트림(주인 설정) · 지금 음악이 나고 있는 미디어 스트림은 건드리지 않아요
-                val userMuted = runCatching { am.isStreamMute(s) }.getOrDefault(false)
-                val musicBusy = s == AudioManager.STREAM_MUSIC && runCatching { am.isMusicActive }.getOrDefault(false)
-                if (!chime.shouldMute(s, userMuted || musicBusy)) continue
-                val ok = runCatching { am.adjustStreamVolume(s, AudioManager.ADJUST_MUTE, 0) }.isSuccess
-                if (!ok) chime.muteFailed(s)
+    /** 사용자가 실제로 듣고 있는 미디어(음악·영상)가 있나 — TTS(USAGE_MEDIA + CONTENT_TYPE_SPEECH)는 빼요. */
+    private fun mediaElsewhereActive(am: AudioManager): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val list = runCatching { am.activePlaybackConfigurations }.getOrNull() ?: return false
+            for (c in list) {
+                val a = c.audioAttributes ?: continue
+                if (a.usage == AudioAttributes.USAGE_MEDIA && a.contentType != AudioAttributes.CONTENT_TYPE_SPEECH) return true
             }
+            return false
         }
-        main.removeCallbacks(chimeRestore)
-        main.postDelayed(chimeRestore, maxOf(1L, ms))
+        if (isSpeaking()) return false
+        return runCatching { am.isMusicActive }.getOrDefault(false)
     }
 
-    /** 내가 끈 스트림만 곧바로 되돌려요. 두 번 불러도 안전해요(기억이 비면 아무것도 안 해요). */
+    /** 지금부터 ms 동안 알림음을 잠가요(이미 잠근 스트림은 만료 시각만 늘려요). 듣는 중이면 chimeTick 이 계속 이어요. */
+    private fun holdChime(ms: Long) {
+        if (!active || isSpeaking()) return
+        val now = SystemClock.uptimeMillis()
+        if (chimeHeldSince == 0L) chimeHeldSince = now
+        chimeHoldUntil = maxOf(chimeHoldUntil, now + maxOf(1L, ms))
+        applyChime(now)
+        armChimeTimer(now)
+    }
+
+    /** 듣는 동안 잠금을 연장해요 — 인식기 콜백이 오래 없으면(멈춘 인식기) 안전하게 스스로 풀어요. */
+    private fun tickChime() {
+        if (!active) return // end() 가 releaseChimeSoon() 으로 정리해요
+        if (isSpeaking()) { restoreChime(); return }
+        if (chimeHeldSince == 0L) return
+        val now = SystemClock.uptimeMillis()
+        if (listening && now - lastListenCbAt > DiveRules.CHIME_LISTEN_WATCHDOG_MS) { restoreChime(); return }
+        if (!DiveRules.chimeShouldHold(active, isSpeaking(), listening, chimeHoldUntil, now)) { restoreChime(); return }
+        chimeHoldUntil = DiveRules.chimeExtendUntil(now, chimeHoldUntil, listening)
+        applyChime(now)
+        armChimeTimer(now)
+    }
+
+    /** 잠금 만료 복원(chimeRestore)과 심장 박동(chimeTick)을 예약해요. */
+    private fun armChimeTimer(now: Long) {
+        main.removeCallbacks(chimeRestore)
+        main.removeCallbacks(chimeTick)
+        main.postDelayed(chimeRestore, maxOf(1L, chimeHoldUntil - now))
+        main.postDelayed(chimeTick, DiveRules.CHIME_TICK_MS)
+    }
+
+    /** 아직 안 잠근 스트림만 잠가요. 주인이 꺼 둔 스트림 · 진짜 재생 중인 음악 · 이미 0 인 스트림은 건드리지 않아요. */
+    private fun applyChime(now: Long) {
+        if (isSpeaking()) return
+        val am = audioManager() ?: return
+        for (s in chime.streams) {
+            if (chime.holds(s)) continue
+            val userMuted = runCatching { am.isStreamMute(s) }.getOrDefault(false)
+            val musicPlaying = s == AudioManager.STREAM_MUSIC && musicActiveSince > 0L &&
+                DiveRules.musicIsReallyPlaying(true, now - musicActiveSince)
+            if (userMuted || musicPlaying) continue
+            val orig = runCatching { am.getStreamVolume(s) }.getOrNull()
+            if (orig == null || orig <= 0) continue // 이미 0 이면 소리도 안 나요 — 건드리지 않아요
+            if (!chime.shouldMute(s, false, orig)) continue
+            var ok = runCatching { am.adjustStreamVolume(s, AudioManager.ADJUST_MUTE, 0) }.isSuccess
+            // 삼성 One UI 에서 ADJUST_MUTE 가 무시되면 실제 음량 인덱스를 0 으로 내려요(백업한 orig 로 반드시 되돌려요).
+            if (!ok || runCatching { am.getStreamVolume(s) }.getOrDefault(1) > 0) {
+                ok = runCatching { am.setStreamVolume(s, 0, 0) }.isSuccess || ok
+            }
+            if (!ok) chime.muteFailed(s)
+        }
+    }
+
+    /** 내가 잠근 스트림만 곧바로 되돌려요. 두 번 불러도 안전해요(기억이 비면 아무것도 안 해요). */
     private fun restoreChime() {
         main.removeCallbacks(chimeRestore)
-        val streams = chime.drainUnmute()
-        if (streams.isEmpty()) return
+        main.removeCallbacks(chimeTick)
+        chimeHoldUntil = 0L
+        chimeHeldSince = 0L
+        val restore = chime.drainRestore()
+        if (restore.isEmpty()) return
         val am = audioManager() ?: return
-        for (s in streams) runCatching { am.adjustStreamVolume(s, AudioManager.ADJUST_UNMUTE, 0) }
+        for ((s, orig) in restore) {
+            runCatching { am.adjustStreamVolume(s, AudioManager.ADJUST_UNMUTE, 0) }
+            if (orig != DiveRules.VOLUME_UNKNOWN) runCatching { am.setStreamVolume(s, orig, 0) }
+        }
     }
 
     private fun restoreChimeNow() {
         if (Looper.myLooper() == Looper.getMainLooper()) restoreChime() else main.post { restoreChime() }
     }
 
-    /** 멈춤: 방금 취소 삑까지 300ms 덮은 뒤 반드시 되돌려요. */
+    /** 멈춤: 방금 취소 삑까지 잠시 덮은 뒤 반드시 되돌려요. */
     private fun releaseChimeSoon(ms: Long = 300L) {
+        main.removeCallbacks(chimeTick)
+        chimeHoldUntil = 0L
+        chimeHeldSince = 0L
         main.removeCallbacks(chimeRestore)
         main.postDelayed(chimeRestore, maxOf(1L, ms))
     }

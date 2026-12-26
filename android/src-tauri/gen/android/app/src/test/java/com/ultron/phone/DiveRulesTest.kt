@@ -152,6 +152,64 @@ class DiveRulesTest {
         assertEquals(listOf(5), g.drainUnmute())
     }
 
+    @Test fun chimeGuardRemembersTheOriginalVolumeAndRestoresItOnce() {
+        val g = DiveRules.ChimeGuard(listOf(1, 5, 3))
+        assertTrue(g.shouldMute(1, blocked = false, originalVolume = 4))
+        assertTrue(g.shouldMute(3, blocked = false, originalVolume = 7))
+        // 이미 잠근 스트림은 원래 음량을 덮어쓰지 않아요
+        assertFalse(g.shouldMute(3, blocked = false, originalVolume = 1))
+        assertEquals(4, g.originalVolume(1))
+        assertEquals(7, g.originalVolume(3))
+        assertEquals(DiveRules.VOLUME_UNKNOWN, g.originalVolume(5))
+        // 되돌릴 때 (스트림, 원래 음량) 짝을 잠근 순서대로 한 번만 돌려줘요
+        assertEquals(listOf(1 to 4, 3 to 7), g.drainRestore())
+        assertTrue(g.drainRestore().isEmpty())
+        assertTrue(g.drainUnmute().isEmpty())
+        // 2-인자 shouldMute 는 원래 음량을 모름(VOLUME_UNKNOWN)으로 기록해요
+        assertTrue(g.shouldMute(5, blocked = false))
+        assertEquals(DiveRules.VOLUME_UNKNOWN, g.originalVolume(5))
+        assertEquals(listOf(5), g.drainUnmute())
+    }
+
+    @Test fun chimeHoldsAreLongEnoughForSamsungDelayedBeeps() {
+        // 삼성 One UI 실기기에서 비프음이 콜백보다 늦게 나도 덮이도록 이전(700/450/600/350)보다 넉넉하게
+        assertEquals(1800L, DiveRules.CHIME_START_HOLD_MS)
+        assertEquals(1200L, DiveRules.CHIME_READY_HOLD_MS)
+        assertEquals(1200L, DiveRules.CHIME_STOP_HOLD_MS)
+        assertEquals(1000L, DiveRules.CHIME_RESULT_HOLD_MS)
+        assertEquals(1500L, DiveRules.CHIME_GRACE_MS)
+        // 결과·오류 뒤에는 결과 홀드 + 여유(1500ms)를 합친 동안 더 덮어요
+        assertEquals(2500L, DiveRules.chimeAfterResultMs())
+        assertEquals(250L, DiveRules.CHIME_TICK_MS)
+        assertTrue(DiveRules.CHIME_LISTEN_WATCHDOG_MS > 0L)
+        assertEquals("android.speech.extra.DICTATE_BEEP", DiveRules.EXTRA_DICTATE_BEEP)
+    }
+
+    @Test fun chimeStaysHeldThroughTheWholeListenAndNeverWhileSpeaking() {
+        // 듣고 있으면 만료 시각 전이어도 계속 잠가요
+        assertTrue(DiveRules.chimeShouldHold(active = true, speaking = false, listening = true, holdUntil = 0L, now = 10_000L))
+        // 결과·오류 뒤 여유 시간 안에는 잠금 유지
+        assertTrue(DiveRules.chimeShouldHold(active = true, speaking = false, listening = false, holdUntil = 12_500L, now = 11_000L))
+        assertFalse(DiveRules.chimeShouldHold(active = true, speaking = false, listening = false, holdUntil = 12_500L, now = 12_500L))
+        // TTS 로 말하는 중에는 절대 잠그지 않아요 · 다이브가 꺼져 있으면 잠그지 않아요
+        assertFalse(DiveRules.chimeShouldHold(active = true, speaking = true, listening = true, holdUntil = 99_999L, now = 10_000L))
+        assertFalse(DiveRules.chimeShouldHold(active = false, speaking = false, listening = true, holdUntil = 99_999L, now = 10_000L))
+        // 듣는 동안 chimeTick 이 만료 시각을 계속 미뤄요(연속 잠금) — 듣지 않을 때는 그대로
+        assertEquals(13_200L, DiveRules.chimeExtendUntil(12_000L, 10_000L, listening = true))
+        assertEquals(20_000L, DiveRules.chimeExtendUntil(12_000L, 20_000L, listening = true))
+        assertEquals(10_000L, DiveRules.chimeExtendUntil(12_000L, 10_000L, listening = false))
+    }
+
+    @Test fun chimeMusicExceptionIgnoresBeepResidueButProtectsRealMusic() {
+        // 직전 비프음으로 잠깐 켜진 isMusicActive(잔여)는 음악으로 치지 않아요 → STREAM_MUSIC 도 잠가요
+        assertFalse(DiveRules.musicIsReallyPlaying(active = true, activeForMs = 300L))
+        assertFalse(DiveRules.musicIsReallyPlaying(active = true, activeForMs = DiveRules.MUSIC_BUSY_MS - 1))
+        assertFalse(DiveRules.musicIsReallyPlaying(active = false, activeForMs = 60_000L))
+        // MUSIC_BUSY_MS 넘게 계속 켜져 있으면 진짜 재생 중 → 미디어 스트림은 건드리지 않아요
+        assertTrue(DiveRules.musicIsReallyPlaying(active = true, activeForMs = DiveRules.MUSIC_BUSY_MS))
+        assertEquals(2000L, DiveRules.MUSIC_BUSY_MS)
+    }
+
     @Test fun showsThePhaseAndMessages() {
         assertEquals("off", DiveRules.phase(false, false, false))
         assertEquals("running", DiveRules.phase(true, false, false))

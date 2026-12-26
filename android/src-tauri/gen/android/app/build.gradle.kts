@@ -27,8 +27,29 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
+    signingConfigs {
+        getByName("debug") {
+            // CI가 복원한 고정 서명 키($HOME/.android/debug.keystore)가 있으면 반드시 그 파일로 서명한다.
+            // AGP가 ANDROID_USER_HOME 등 다른 경로에 임시 debug.keystore를 새로 만들어
+            // 빌드마다 APK 서명 지문이 달라지던 문제를 막는다.
+            // 파일이 없으면(로컬 일반 개발) 기존 AGP 기본 debug 서명 동작을 그대로 둔다.
+            val pinnedDebugKeystore = System.getenv("HOME")
+                ?.let { file("$it/.android/debug.keystore") }
+                ?.takeIf { it.exists() }
+                ?: System.getProperty("user.home")
+                    ?.let { file("$it/.android/debug.keystore") }
+                    ?.takeIf { it.exists() }
+            if (pinnedDebugKeystore != null) {
+                storeFile = pinnedDebugKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
     buildTypes {
         getByName("debug") {
+            signingConfig = signingConfigs.getByName("debug")
             manifestPlaceholders["usesCleartextTraffic"] = "true"
             isDebuggable = true
             isJniDebuggable = true

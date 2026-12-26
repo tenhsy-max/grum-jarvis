@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import diveSource from './dive.ts?raw';
+import autoScanSource from './autoScan.ts?raw';
+import nndSource from './nndBridge.ts?raw';
+import houseSource from './houseDownload.ts?raw';
+import diveServiceKt from '../../../android/src-tauri/gen/android/app/src/main/java/com/ultron/phone/DiveService.kt?raw';
+import diveVisionKt from '../../../android/src-tauri/gen/android/app/src/main/java/com/ultron/phone/DiveVision.kt?raw';
+import diveXml from '../../../android/src-tauri/gen/android/app/src/main/res/xml/dive.xml?raw';
+import stringsXml from '../../../android/src-tauri/gen/android/app/src/main/res/values/strings.xml?raw';
 import { allowDive, DIVE_OFF, diveState, diveStatusLine, diveTrigger, startDive, stopDive, toDiveState } from './dive';
 
 beforeEach(() => {
@@ -89,5 +96,93 @@ describe('diveStatusLine', () => {
 describe('old Android WebView (Galaxy A42 5G) safety', () => {
   it('never uses AbortSignal.any — PR #8 anySignal() is the only way', () => {
     expect(diveSource).not.toContain('AbortSignal.any');
+    expect(autoScanSource).not.toContain('AbortSignal.any');
+    expect(nndSource).not.toContain('AbortSignal.any');
+    expect(houseSource).not.toContain('AbortSignal.any');
+  });
+});
+
+describe('👁 Skydive급 비전 다이브 (DiveService.kt · DiveVision.kt)', () => {
+  it('captures a 480px JPEG screenshot with API 30+ takeScreenshot and falls back safely', () => {
+    expect(diveServiceKt).toContain('takeScreenshot(Display.DEFAULT_DISPLAY');
+    expect(diveServiceKt).toContain('DiveVision.supportsScreenshot(Build.VERSION.SDK_INT)');
+    expect(diveServiceKt).toContain('Bitmap.wrapHardwareBuffer');
+    expect(diveServiceKt).toContain('Bitmap.CompressFormat.JPEG');
+    expect(diveServiceKt).toContain('DiveVision.fitSize(');
+    expect(diveServiceKt).toContain('DiveVision.acceptedImage(');
+    // screenshot failure / timeout / old API → "" and the UI-tree loop keeps going (never throws)
+    expect(diveServiceKt).toContain('catch (_: Throwable) {\n            ""\n        }');
+    expect(diveServiceKt).toContain('latch.await(DiveVision.SCREENSHOT_TIMEOUT_MS');
+    expect(diveVisionKt).toContain('const val SHOT_MAX_PX = 480');
+    expect(diveVisionKt).toContain('const val MAX_IMAGE_CHARS = 900_000');
+    expect(diveVisionKt).toContain('const val MIN_SDK = 30');
+    expect(diveVisionKt).toContain('fun supportsScreenshot(sdkInt: Int): Boolean = sdkInt >= MIN_SDK');
+    // the accessibility service declares the screenshot capability (API 30+)
+    expect(diveXml).toContain('android:canTakeScreenshot="true"');
+  });
+
+  it('sends the image data URL next to the UI tree to POST {base}/v1/dive/step', () => {
+    expect(diveServiceKt).toContain('if (shot.isNotEmpty()) put("image", shot)');
+    expect(diveServiceKt).toContain('"data:image/jpeg;base64," + Base64.encodeToString');
+    expect(diveServiceKt).toContain('val url = base.trimEnd(\'/\') + "/dive/step"');
+    // the screenshot is taken before the request and the generation is re-checked before posting
+    expect(diveServiceKt.indexOf('val shot = if (ds.hasPassword) "" else captureShot(g)')).toBeLessThan(diveServiceKt.indexOf('diveHttp(cfg.base, cfg.key, body)'));
+    expect(diveServiceKt).toContain('val shot = if (ds.hasPassword) "" else captureShot(g)\n            if (!active || g != gen.get()) return');
+    // a screen with a password field is never screenshotted
+    expect(diveServiceKt).toContain('if (ds.hasPassword) "" else captureShot(g)');
+  });
+
+  it('keeps going on the server\'s "look" action instead of stopping (re-captures, bounded)', () => {
+    const lookBranch = diveServiceKt.slice(diveServiceKt.indexOf('"look" ->'), diveServiceKt.indexOf('"wait" ->'));
+    expect(lookBranch).toContain('DiveVision.onLook(looks');
+    expect(lookBranch).toContain('DiveVision.LookAction.RECAPTURE ->');
+    expect(lookBranch).toContain('continue');
+    expect(lookBranch).not.toContain('"look" -> { enterStandby');
+    expect(diveVisionKt).toContain('fun onLook(looks: Int, canCapture: Boolean): LookAction');
+    expect(diveVisionKt).toContain('const val MAX_LOOK_RETRIES = 2');
+  });
+
+  it('auto-scrolls a bounded number of times when the target is not visible', () => {
+    expect(diveServiceKt).toContain('DiveVision.isTargetMissing(r.optString("error", ""), q)');
+    expect(diveServiceKt).toContain('DiveVision.shouldAutoScroll(autoScrolls)');
+    expect(diveServiceKt).toContain('put("a", "scroll:auto")');
+    expect(diveServiceKt).toContain('!ds.hasPassword && DiveVision.isTargetMissing');
+    expect(diveVisionKt).toContain('const val MAX_AUTO_SCROLLS = 2');
+  });
+
+  it('preserves every PR #490 safety guarantee (blocked payments/passwords, stop badge cleanup, no ghost badges)', () => {
+    for (const guard of [
+      'fun stopFromHud()',
+      'DiveSafety.isBlockedPackage(ds.pkg)',
+      'DiveSafety.blockedWord(',
+      'DiveSafety.isSensitive(',
+      'DiveSafety.needsConfirm(label)',
+      'if (n.pass) return "비밀번호 칸은 누르지 않을게"',
+      'if (!ds.hasPassword && DiveVision.isTargetMissing',
+    ]) {
+      expect(diveServiceKt, guard).toContain(guard);
+    }
+    const stopFromHud = diveServiceKt.slice(diveServiceKt.indexOf('fun stopFromHud()'), diveServiceKt.indexOf('fun toggleNumbers()'));
+    expect(stopFromHud).toContain('stop("다이브를 멈췄어.", flash = false)');
+    expect(stopFromHud).toContain('DiveOverlay.dismissAll()');
+    // interruption mid-loop: generation checks before acting and after the HTTP answer
+    expect(diveServiceKt.match(/if \(!active \|\| g != gen\.get\(\)\) return/g)?.length ?? 0).toBeGreaterThanOrEqual(5);
+    expect(diveServiceKt).toContain('if (g != gen.get()) return');
+    // the HUD stop badge stays reachable (numbers are placed with badgeSpots, avoiding the HUD)
+    expect(diveServiceKt).toContain('DiveRules.badgeSpots(');
+  });
+});
+
+describe('CI: Android string resources flatten cleanly (aapt2)', () => {
+  it('dive_about has no backslash escapes escaping into an invalid unicode escape', () => {
+    const line = stringsXml.split('\n').find((l) => l.includes('name="dive_about"')) ?? '';
+    expect(line).toContain('dive_about');
+    expect(line).not.toContain('\\');
+    expect(line).not.toContain("'");
+    expect(line).toContain('‘탭 멈춤’');
+    // no Android resource line should smuggle a \u escape without four hex digits
+    for (const l of stringsXml.split('\n')) {
+      expect(l).not.toMatch(/\\u(?![0-9a-fA-F]{4})/);
+    }
   });
 });

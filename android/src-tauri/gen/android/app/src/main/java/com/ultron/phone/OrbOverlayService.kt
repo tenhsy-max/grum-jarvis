@@ -460,6 +460,7 @@ class OrbOverlayService : Service() {
         }
         val items: List<Pair<String, () -> Unit>> = listOf(
             "말하기" to { closeMenu(); openJarvis() },
+            "🪂 다이브 (음성으로 앱 조종)" to { closeMenu(); toggleDive() },
             "화면 풀이" to { startLive(LiveSolve.MODE_SOLVE) },
             "화면 설명" to { startLive(LiveSolve.MODE_EXPLAIN) },
             "숨기기 (오브 끄기)" to { closeMenu(); stopSelf() },
@@ -513,6 +514,20 @@ class OrbOverlayService : Service() {
     }
 
     // ------------------------------------------------------------------ menu actions
+
+    /**
+     * 🪂 오브 메뉴의 '다이브': 켜져 있으면 멈추고, 아니면 연속 음성 다이브를 켜요.
+     * 접근성 설정에서 '구름 자비스 다이브'를 안 켰으면 설정 화면으로 안내만 해요.
+     */
+    private fun toggleDive() {
+        if (DiveService.isActive()) {
+            DiveService.stop("다이브를 멈췄어.", flash = false)
+            return
+        }
+        if (DiveService.startReady()) return
+        runCatching { android.widget.Toast.makeText(this, "Android 설정 → 접근성에서 '구름 자비스 다이브'를 먼저 켜 주세요.", android.widget.Toast.LENGTH_LONG).show() }
+        runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
 
     private fun openJarvis() {
         MainActivity.askListen()

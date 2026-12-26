@@ -59,6 +59,17 @@
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/pilot" />
         </service>
 
+        <!-- 🪂 구름 다이브: 말로 다른 앱을 조종하는 접근성 서비스 (DiveService.kt).
+             Android 설정 → 접근성에서 '구름 자비스 다이브'를 켜야 동작한다. 번호표·배지는 TYPE_ACCESSIBILITY_OVERLAY 로 그린다 -->
+        <service
+            android:name=".DiveService"
+            android:exported="false"
+            android:label="@string/dive_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/dive" />
+        </service>
+
         <!-- 상단 빠른 설정의 '구름 자비스' 타일: 누르면 앱이 열리고 바로 듣기 시작 -->
         <service
             android:name=".QuickTileService"

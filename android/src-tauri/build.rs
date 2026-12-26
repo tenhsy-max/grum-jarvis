@@ -26,6 +26,7 @@ fn main() {
                 ]),
             )
             .plugin("ultronpilot", plugin(&["state", "allow", "fly", "halt"]))
+            .plugin("ultrondive", plugin(&["state", "allow", "start", "stop"]))
             .plugin("ultroncommand", plugin(&["run", "lookup", "orb"]))
             .plugin(
                 "ultronscreen",

@@ -1,0 +1,231 @@
+package com.ultron.phone
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DiveRulesTest {
+    @Test fun hearsTheStartWordAndTheGoal() {
+        assertEquals("", DiveRules.triggerGoal("다이브"))
+        assertEquals("", DiveRules.triggerGoal("다이브 모드"))
+        assertEquals("", DiveRules.triggerGoal("구름 다이브"))
+        assertEquals("", DiveRules.triggerGoal("다이브 켜줘"))
+        assertEquals("", DiveRules.triggerGoal("다이브모드"))
+        assertEquals("설정에서 Wi-Fi 켜 줘", DiveRules.triggerGoal("다이브 설정에서 Wi-Fi 켜 줘"))
+        assertEquals("사진 보내 줘", DiveRules.triggerGoal("구름 다이브: 사진 보내 줘"))
+        assertEquals("유튜브 켜줘", DiveRules.triggerGoal("다이브 모드, 유튜브 켜줘"))
+        // A noun that happens to start with 다이브 is not a command
+        assertNull(DiveRules.triggerGoal("다이브를 해줘"))
+        assertNull(DiveRules.triggerGoal("다이브영상 틀어줘"))
+        assertNull(DiveRules.triggerGoal("유튜브 켜줘"))
+        assertNull(DiveRules.triggerGoal(""))
+        assertNull(DiveRules.triggerGoal(null))
+    }
+
+    @Test fun hearsTheStopWord() {
+        for (s in listOf("다이브 그만", "다이브 그만해", "다이브 끝", "다이브 종료", "다이브 멈춰", "다이브 멈춰 줘", "그만", "그만해", "멈춰", "멈춰줘", "중지", "정지")) {
+            assertTrue(s, DiveRules.isStop(s))
+        }
+        for (s in listOf("다이브", "유튜브 멈춰", "그만큼", "정지 화면 보여줘", "")) assertFalse(s, DiveRules.isStop(s))
+    }
+
+    @Test fun routesSpeechByState() {
+        assertFalse(DiveRules.route("유튜브 켜줘", active = false, standby = false, waiting = false, speaking = false) != DiveRules.ROUTE_IGNORE)
+        assertEquals(DiveRules.ROUTE_IGNORE, DiveRules.route("유튜브 켜줘", true, false, false, speaking = true)) // own TTS echo
+        assertEquals(DiveRules.ROUTE_STOP, DiveRules.route("멈춰", true, true, false, false))
+        assertEquals(DiveRules.ROUTE_ANSWER, DiveRules.route("엄마한테", true, false, true, false))
+        assertEquals(DiveRules.ROUTE_NEXT, DiveRules.route("유튜브 켜줘", true, true, false, false))
+        assertEquals(DiveRules.ROUTE_REDIRECT, DiveRules.route("그만 내려", true, false, false, false))
+        assertEquals(DiveRules.ROUTE_IGNORE, DiveRules.route("  ", true, false, false, false))
+    }
+
+    @Test fun stripsTheStartWordFromTheNextGoal() {
+        assertEquals("설정에서 WiFi 켜줘", DiveRules.goalFrom("다이브: 설정에서 WiFi 켜줘"))
+        assertEquals("유튜브 켜줘", DiveRules.goalFrom("유튜브 켜줘"))
+        assertEquals("", DiveRules.goalFrom("다이브"))
+    }
+
+    @Test fun countsSilenceOnlyWhileWaitingForTheUser() {
+        assertEquals(1, DiveRules.silenceCount(0, true))
+        assertEquals(2, DiveRules.silenceCount(1, true))
+        assertEquals(0, DiveRules.silenceCount(5, false)) // running: not counted
+        assertTrue(DiveRules.endsAfterSilence(2, true))
+        assertFalse(DiveRules.endsAfterSilence(2, false))
+        assertFalse(DiveRules.endsAfterSilence(1, true))
+    }
+
+    @Test fun showsThePhaseAndMessages() {
+        assertEquals("off", DiveRules.phase(false, false, false))
+        assertEquals("running", DiveRules.phase(true, false, false))
+        assertEquals("listening", DiveRules.phase(true, true, false))
+        assertEquals("listening", DiveRules.phase(true, false, true))
+        assertEquals("🎙️ 듣는 중", DiveRules.phaseLabel("listening"))
+        assertEquals("🪂 실행 중", DiveRules.phaseLabel("running"))
+        assertEquals("", DiveRules.phaseLabel("off"))
+        assertEquals("듣는 중: 유튜브", DiveRules.partialLabel("유튜브", 18))
+        assertEquals("완료! 다음 뭐 할까요?", DiveRules.completeMessage("다 됐어."))
+        assertEquals("완료! 유튜브 켰어. 다음 뭐 할까요?", DiveRules.completeMessage("유튜브 켰어."))
+    }
+
+    @Test fun saysYesToAConfirm() {
+        for (s in listOf("네", "예", "응", "해줘", "눌러줘", "좋아", "확인", "ok")) assertTrue(s, DiveRules.isYes(s))
+        for (s in listOf("아니", "아니요", "취소", "하지 마", "")) assertFalse(s, DiveRules.isYes(s))
+    }
+
+    @Test fun fastNavigationWithoutTheServer() {
+        assertEquals("back", DiveRules.navKind("뒤로"))
+        assertEquals("back", DiveRules.navKind("뒤로 가"))
+        assertEquals("back", DiveRules.navKind("이전 화면으로 가"))
+        assertEquals("home", DiveRules.navKind("홈으로"))
+        assertEquals("home", DiveRules.navKind("바탕화면"))
+        assertEquals("scroll_down", DiveRules.navKind("스크롤 내려"))
+        assertEquals("scroll_down", DiveRules.navKind("아래로 또 내려"))
+        assertEquals("scroll_up", DiveRules.navKind("올려"))
+        assertEquals("scroll_up", DiveRules.navKind("스크롤 올려줘"))
+        // volume or another action is left to the AI
+        assertNull(DiveRules.navKind("볼륨 올려"))
+        assertNull(DiveRules.navKind("유튜브 켜줘"))
+        assertNull(DiveRules.navKind("엄마한테 보내"))
+    }
+
+    @Test fun findsTheAppToOpen() {
+        assertEquals("유튜브", DiveRules.appQuery("유튜브 켜줘"))
+        assertEquals("구름", DiveRules.appQuery("구름이 열어줘")) // 조사 '이'를 떼어요
+        assertEquals("카톡", DiveRules.appQuery("카톡 좀 켜줘"))
+        assertEquals("설정", DiveRules.appQuery("설정 실행해"))
+        assertNull(DiveRules.appQuery("유튜브에서 검색해"))
+        assertNull(DiveRules.appQuery("뒤로"))
+        val labels = listOf("카카오톡", "YouTube", "설정", "계산기", "구름 자비스")
+        val pkgs = listOf("com.kakao.talk", "com.google.android.youtube", "com.android.settings", "com.sec.android.app.popupcalculator", "com.seacat.grumjarvis")
+        assertEquals("com.kakao.talk", DiveRules.matchApp("카톡", labels, pkgs))
+        assertEquals("com.google.android.youtube", DiveRules.matchApp("유튜브", labels, pkgs))
+        assertEquals("com.android.settings", DiveRules.matchApp("설정", labels, pkgs))
+        assertEquals("com.sec.android.app.popupcalculator", DiveRules.matchApp("계산기", labels, pkgs))
+        assertNull(DiveRules.matchApp("없는앱", labels, pkgs))
+    }
+
+    @Test fun typesOrSearchesWithoutTheServer() {
+        assertEquals("날씨" to "search", DiveRules.typeCommand("날씨 검색해"))
+        assertEquals("생일 축하해" to "input", DiveRules.typeCommand("생일 축하해 입력해"))
+        assertEquals("잔여세상" to "search", DiveRules.typeCommand("잔여세상 검색해줘"))
+        assertNull(DiveRules.typeCommand("유튜브에서 잔여세상 검색해")) // another screen: the AI plans it
+        assertNull(DiveRules.typeCommand("뒤로"))
+        assertNull(DiveRules.typeCommand("카드번호 입력해"))
+    }
+
+    @Test fun numbersAreShownAndPickedByVoice() {
+        assertTrue(DiveRules.showNumbers("번호 보여줘"))
+        assertTrue(DiveRules.showNumbers("번호 붙여줘"))
+        assertTrue(DiveRules.showNumbers("숫자 표시해"))
+        assertFalse(DiveRules.showNumbers("번호 꺼"))
+        assertTrue(DiveRules.hideNumbers("번호 꺼"))
+        assertTrue(DiveRules.hideNumbers("숫자 지워"))
+        assertEquals(3, DiveRules.numberPick("3번"))
+        assertEquals(3, DiveRules.numberPick("3번 눌러"))
+        assertEquals(3, DiveRules.numberPick("삼 번 클릭"))
+        assertEquals(13, DiveRules.numberPick("십삼 번 눌러"))
+        assertEquals(24, DiveRules.numberPick("이십사 번 눌러"))
+        assertEquals(0, DiveRules.numberPick("십삼번")) // 동사 없이 한글 숫자만이면 번호로 보지 않아요
+        assertEquals(0, DiveRules.numberPick("3번째 영상 틀어줘"))
+        assertEquals(0, DiveRules.numberPick("번호 보여줘"))
+        assertEquals(0, DiveRules.numberPick("이번에"))
+    }
+
+    @Test fun cancelsTheCurrentStepWithoutEndingDive() {
+        assertTrue(DiveRules.isCancel("취소"))
+        assertTrue(DiveRules.isCancel("잠깐"))
+        assertTrue(DiveRules.isCancel("보내지 마"))
+        assertTrue(DiveRules.isCancel("됐어"))
+        assertFalse(DiveRules.isCancel("유튜브 켜줘"))
+        assertEquals("down", DiveRules.autoScroll("계속 내려"))
+        assertEquals("up", DiveRules.autoScroll("쭉 올려줘"))
+        assertNull(DiveRules.autoScroll("내려"))
+    }
+
+    @Test fun picksTheClickTargetFromTheSentence() {
+        assertEquals("확인", DiveRules.clickTarget("확인 눌러줘"))
+        assertEquals("설정", DiveRules.clickTarget("설정"))
+        assertNull(DiveRules.clickTarget("유튜브 켜줘"))
+        assertTrue(DiveRules.isExplicitClick("확인 눌러줘"))
+        assertFalse(DiveRules.isExplicitClick("확인"))
+    }
+
+    @Test fun badgeSpotsStayInBoundsAndApart() {
+        val rects = listOf(
+            intArrayOf(40, 300, 1000, 500),
+            intArrayOf(40, 520, 1000, 720),
+            intArrayOf(40, 740, 1000, 940),
+            intArrayOf(900, 80, 1040, 160),
+        )
+        val w = 1080
+        val h = 2400
+        val size = 70
+        val spots = DiveRules.badgeSpots(rects, w, h, size)
+        val xs = spots[0]
+        val ys = spots[1]
+        assertEquals(4, xs.size)
+        for (i in rects.indices) {
+            assertTrue("x in bounds", xs[i] >= size / 2 && xs[i] <= w - size / 2)
+            assertTrue("y in bounds", ys[i] >= size / 2 && ys[i] <= h - size / 2)
+            // the badge sits inside its item
+            assertTrue("inside item $i", xs[i] >= rects[i][0] && xs[i] <= rects[i][2] && ys[i] >= rects[i][1] && ys[i] <= rects[i][3])
+        }
+        for (i in rects.indices) for (j in i + 1 until rects.size) {
+            val gap = kotlin.math.hypot((xs[i] - xs[j]).toDouble(), (ys[i] - ys[j]).toDouble())
+            assertTrue("badges $i and $j are apart: $gap", gap >= size * 1.1)
+        }
+    }
+
+    @Test fun ordersTargetsTopToBottomThenLeftToRight() {
+        val rects = listOf(
+            intArrayOf(500, 300, 900, 400),
+            intArrayOf(40, 300, 400, 400),
+            intArrayOf(40, 100, 400, 200),
+        )
+        assertEquals(listOf(2, 1, 0), DiveRules.sortOrder(rects, 2400))
+    }
+
+    @Test fun numbersNeverCoverTheStopBadge() {
+        // 배지가 (10, 6) 에 180x60 으로 떠 있어요 (px 기준 27.5배: 10dp …)
+        val hud = DiveRules.chromeRect(28, 16, 420, 96, 78)
+        assertNotNull(hud)
+        val bar = DiveRules.chromeRect(28, 110, 126, 115, 78)
+        // 배지 한가운데에 놓일 번호(skip) 와 화면 아래쪽 번호(그리기)
+        assertTrue(DiveRules.skipBadge(hud, bar, 150, 20, 78))
+        assertTrue(DiveRules.skipBadge(hud, bar, 40, 120, 78)) // 손 단추(🔢) 위
+        assertFalse(DiveRules.skipBadge(hud, bar, 900, 1800, 78))
+        assertFalse(DiveRules.skipBadge(null, null, 0, 0, 78))
+        // 재 본 크기가 0 이어도 최소 크기로 자리를 잡아요
+        assertTrue(DiveRules.skipBadge(DiveRules.chromeRect(0, 0, 0, 0, 40), null, 0, 0, 30))
+        assertNull(DiveRules.chromeRect(0, 0, 0, 0, 0))
+    }
+
+    @Test fun safetyBlocksMoneyPasswordsAndInstallers() {
+        assertTrue(DiveSafety.isBlockedPackage("com.android.packageinstaller"))
+        assertTrue(DiveSafety.isBlockedPackage("com.google.android.permissioncontroller"))
+        assertFalse(DiveSafety.isBlockedPackage("com.android.settings"))
+        assertTrue(DiveSafety.isBlockedAppName("설치 관리"))
+        assertTrue(DiveSafety.isBlockedAppName("Package installer"))
+        assertTrue(DiveSafety.blockedText("결제하기"))
+        assertTrue(DiveSafety.blockedText("송금"))
+        assertTrue(DiveSafety.blockedText("Password"))
+        assertFalse(DiveSafety.blockedText("검색"))
+        assertTrue(DiveSafety.isSensitive("비밀번호 입력"))
+        assertTrue(DiveSafety.isSensitive("Card number"))
+        assertNull(DiveSafety.sensitiveWord("검색어 입력"))
+        assertTrue(DiveSafety.needsConfirm("보내기"))
+        assertTrue(DiveSafety.needsConfirm("삭제"))
+        assertTrue(DiveSafety.needsConfirm("Order now"))
+        assertFalse(DiveSafety.needsConfirm("검색"))
+        assertTrue(DiveSafety.dangerousText("rm -rf /"))
+        assertTrue(DiveSafety.dangerousText("sudo su -c x"))
+        assertFalse(DiveSafety.dangerousText("잔여세상"))
+        assertEquals("Bearer •••", DiveSafety.maskLog("Bearer abc.def-123"))
+        assertEquals("cards ••••", DiveSafety.maskLog("cards 1234-5678"))
+        assertFalse(DiveSafety.maskLog("비밀번호: 123456").contains("123456"))
+        assertNotNull(DiveSafety.logLine(0L, 2, "click_node \"검색\"", null))
+    }
+}

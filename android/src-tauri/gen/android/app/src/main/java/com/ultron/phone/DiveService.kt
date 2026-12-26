@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -169,6 +170,12 @@ class DiveService : AccessibilityService() {
     @Volatile private var listenToken = 0
     private var silent = 0
     private var errRetry = 0
+    /**
+     * 삑 소리 잠금 상태 — STREAM_SYSTEM · STREAM_NOTIFICATION · STREAM_MUSIC 만, 그리고 아주 잠깐만 잠가요.
+     * STREAM_ALARM · STREAM_RING · STREAM_VOICE_CALL 은 건드리지 않아요.
+     */
+    private val chime = DiveRules.ChimeGuard(listOf(AudioManager.STREAM_SYSTEM, AudioManager.STREAM_NOTIFICATION, AudioManager.STREAM_MUSIC))
+    private val chimeRestore = Runnable { restoreChime() }
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     @Volatile private var speakingHint = false
@@ -203,6 +210,7 @@ class DiveService : AccessibilityService() {
 
     override fun onDestroy() {
         end("다이브를 멈췄어.", false)
+        restoreChimeNow() // 서비스가 사라지기 전에 잠가 둔 알림음을 반드시 되돌려요
         if (on === this) on = null
         DiveOverlay.detach(this)
         runCatching { sr?.destroy() }
@@ -275,6 +283,7 @@ class DiveService : AccessibilityService() {
         listening = false
         cancelListening()
         stopSpeaking()
+        if (chime.isHolding()) releaseChimeSoon() // 취소 삑까지 300ms 덮은 뒤 반드시 되돌려요
         DiveOverlay.dismissAll()
         val msg = DiveRules.clean(why0, 120).ifEmpty { "다이브를 멈췄어." }
         if (was) {
@@ -329,7 +338,7 @@ class DiveService : AccessibilityService() {
         lastText = (if (wasStandby) "다음 목표: " else "방향 전환: ") + g
         DiveOverlay.showHud("running")
         DiveOverlay.say((if (wasStandby) "좋아. " else "방향 바꿨어. ") + g, 1100)
-        scheduleListen(160)
+        scheduleListen(DiveRules.LISTEN_AFTER_SPEECH_MS)
         Thread({ if (active && gg == gen.get()) diveLoop(gg, g) }, "grum-dive").start()
     }
 
@@ -360,24 +369,42 @@ class DiveService : AccessibilityService() {
         val token = ++listenToken
         runCatching {
             r.setRecognitionListener(listenerFor(token))
+            holdChime(DiveRules.CHIME_START_HOLD_MS) // startListening 이 내는 삑 소리를 잠가요
             r.startListening(
                 Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                    // 조용한 방에서 1초마다 껐다 켜지 않게 문장 끝을 여유 있게 기다려요(인식기가 무시할 수 있는 힌트예요).
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, DiveRules.LISTEN_MIN_LENGTH_MS)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, DiveRules.LISTEN_COMPLETE_SILENCE_MS)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, DiveRules.LISTEN_POSSIBLY_COMPLETE_SILENCE_MS)
                 },
             )
             listening = true
-        }.onFailure { listening = false }
+        }.onFailure {
+            listening = false
+            restoreChimeNow() // 시작하지 못했으면 잠근 알림음을 바로 되돌려요
+        }
     }
 
     private fun listenerFor(token: Int) = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) {}
-        override fun onBeginningOfSpeech() {}
+        override fun onReadyForSpeech(params: Bundle?) {
+            // 마이크가 준비됐어요 = 듣기가 막 시작됐어요. 재시도 횟수를 되돌리고 시작 삑 소리를 덮어요.
+            errRetry = 0
+            holdChime(DiveRules.CHIME_READY_HOLD_MS)
+        }
+
+        override fun onBeginningOfSpeech() { heardSpeech() }
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
-        override fun onEndOfSpeech() {}
+
+        override fun onEndOfSpeech() {
+            // 말이 끝났어요 — 결과·오류 삑 소리가 이어서 나요.
+            holdChime(DiveRules.CHIME_STOP_HOLD_MS)
+        }
+
         override fun onEvent(eventType: Int, params: Bundle?) {}
 
         override fun onPartialResults(partialResults: Bundle?) {
@@ -389,6 +416,7 @@ class DiveService : AccessibilityService() {
         override fun onResults(results: Bundle?) {
             if (token != listenToken) return
             listening = false
+            holdChime(DiveRules.CHIME_RESULT_HOLD_MS)
             val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
             handleUtterance(text)
         }
@@ -396,13 +424,21 @@ class DiveService : AccessibilityService() {
         override fun onError(error: Int) {
             if (token != listenToken) return
             listening = false
+            holdChime(DiveRules.CHIME_RESULT_HOLD_MS)
             handleListenError(error)
         }
+    }
+
+    /** 말소리를 들었어요(발화 시작·부분 결과·알아들은 발화) → 침묵 횟수·재시도 횟수를 0으로 되돌려요. */
+    private fun heardSpeech() {
+        silent = 0
+        errRetry = 0
     }
 
     /** 말이 끝나기 전 부분 결과: 배지에 글자만 보여 주고, "멈춰"만 바로 가로채요(나머지는 onResults 한 번만). */
     private fun onPartial(text: String) {
         if (!active || isSpeaking()) return
+        heardSpeech()
         DiveOverlay.setHeard(text)
         if (DiveRules.isStop(text)) {
             listenToken++
@@ -412,33 +448,32 @@ class DiveService : AccessibilityService() {
         }
     }
 
+    /**
+     * 말을 못 알아들었어요. 다이브는 절대 스스로 끄지 않고 계속 들어요 —
+     * 조용한 방일수록 다시 듣는 간격만 늘려요(350 → 600 → 1000ms). 말소리를 들으면 heardSpeech() 가 다시 0으로 돌려요.
+     */
     private fun onSilence() {
         if (!active) return
-        val awaiting = standby || waiting
-        silent = DiveRules.silenceCount(silent, awaiting)
-        if (DiveRules.endsAfterSilence(silent, awaiting)) {
-            silent = 0
-            stopNow("잠시 말씀이 없어서 다이브를 멈췄어.")
-            return
-        }
-        scheduleListen(260)
+        silent = DiveRules.silenceCount(silent)
+        scheduleListen(DiveRules.silenceBackoffMs(silent))
     }
 
+    /**
+     * 듣기 오류 처리.
+     * - 말없음(ERROR_NO_MATCH · ERROR_SPEECH_TIMEOUT) → onSilence() (끄지 않아요)
+     * - 일시 오류(네트워크·오디오·서버·바쁨 등) → 몇 번이 이어져도 끄지 않고 500ms → 1s → 2s → 4s → 5s(상한)로 다시 들어요.
+     * - 다시 들어도 소용없는 오류(마이크 권한 없음·한국어 인식 없음)만 멈춰요.
+     */
     private fun handleListenError(error: Int) {
         if (!active) return
-        when (error) {
-            SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> { onSilence(); return }
-            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> { stopNow("마이크 권한이 없어서 다이브를 멈췄어."); return }
-            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
-                stopNow("이 폰에 한국어 음성 인식이 없어서 다이브 듣기를 멈췄어."); return
-            }
-        }
-        if (++errRetry > 4) {
-            errRetry = 0
-            stopNow("음성 인식이 계속 안 돼서 다이브를 멈췄어 ($error).")
+        if (DiveRules.isSilenceError(error)) { onSilence(); return }
+        if (DiveRules.isFatalListenError(error)) {
+            if (error == DiveRules.ERR_INSUFFICIENT_PERMISSIONS) stopNow("마이크 권한이 없어서 다이브를 멈췄어.")
+            else stopNow("이 폰에 한국어 음성 인식이 없어서 다이브 듣기를 멈췄어.")
             return
         }
-        scheduleListen(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 500 else 380)
+        errRetry = minOf(errRetry + 1, 99)
+        scheduleListen(DiveRules.retryBackoffMs(errRetry))
     }
 
     private fun handleUtterance(raw: String?) {
@@ -447,16 +482,15 @@ class DiveService : AccessibilityService() {
         if (t.isEmpty()) { onSilence(); return }
         if (isSpeaking()) return
         val r = DiveRules.route(t, active, standby, waiting, false)
-        if (r == DiveRules.ROUTE_IGNORE) { scheduleListen(140); return }
         if (r == DiveRules.ROUTE_STOP) { stopNow("다이브를 멈췄어."); return }
-        silent = 0
-        errRetry = 0
+        heardSpeech()
+        if (r == DiveRules.ROUTE_IGNORE) { scheduleListen(140); return }
         if (r == DiveRules.ROUTE_ANSWER) { answer(t); return }
         val g = DiveRules.goalFrom(t)
         if (g.isEmpty()) {
             DiveOverlay.showHud("listening")
             DiveOverlay.say("무엇을 해 줄까요?", 1400)
-            scheduleListen(60)
+            scheduleListen(DiveRules.LISTEN_AFTER_SPEECH_MS)
             return
         }
         redirect(g)
@@ -476,7 +510,7 @@ class DiveService : AccessibilityService() {
         }
         lastText = "답: $text"
         DiveOverlay.showHud("running")
-        scheduleListen(180)
+        scheduleListen(DiveRules.LISTEN_AFTER_SPEECH_MS)
     }
 
     private fun askConfirm(label: String) {
@@ -554,6 +588,7 @@ class DiveService : AccessibilityService() {
             main.post { speak(text) }
             return
         }
+        restoreChime() // TTS 로 말하기 전에는 잠가 둔 알림음을 반드시 먼저 되돌려요
         val t = tts ?: return
         if (!ttsReady) return
         speakingHint = true
@@ -574,6 +609,58 @@ class DiveService : AccessibilityService() {
     private fun cancelListening() {
         if (Looper.myLooper() == Looper.getMainLooper()) runCatching { sr?.cancel() }
         else main.post { runCatching { sr?.cancel() } }
+    }
+
+    // ────────────────────────────── 🔇 삑 소리 잠깐 끄기 (SpeechRecognizer 알림음) ──────────────────────────────
+    //
+    // Android 의 SpeechRecognizer 는 듣기를 시작하고 끝낼 때마다 시스템 삑 소리를 내요.
+    // 다이브는 이걸 계속 반복하니까 그 소리가 거슬려요. 그래서 듣기 시작(onReadyForSpeech)과
+    // 끝(onEndOfSpeech·onResults·onError) 바로 그 순간에만 시스템·알림·미디어 스트림을 잠깐 끄고 곧바로 되돌려요.
+    //  - STREAM_MUSIC(TTS·음악): 삑이 미디어 스트림으로 나는 기기(구글 음성 서비스가 많은 기기)도 덮으려고 넣었어요.
+    //    단, 지금 음악·영상이 나고 있으면(isMusicActive) 건드리지 않고, TTS 로 말하는 중(isSpeaking)에는 절대 잠그지 않아요.
+    //  - STREAM_ALARM · STREAM_RING · STREAM_VOICE_CALL 은 잠그지 않아요.
+    //  - 이미 주인이 꺼 둔 스트림(isStreamMute)은 건드리지 않고, 내가 끈 것만 되돌려요(DiveRules.ChimeGuard).
+    //  - 방해 금지(DND)에서는 adjustStreamVolume 이 SecurityException 을 던질 수 있어 runCatching 으로 감싸고, 실패한 스트림은 기억에서 빼요.
+    //  - TTS 로 말하기 전(speak) · 다이브가 멈출 때(end) · 서비스가 사라질 때(onDestroy) 반드시 되돌려요.
+
+    private fun audioManager(): AudioManager? =
+        runCatching { getSystemService(Context.AUDIO_SERVICE) as? AudioManager }.getOrNull()
+
+    /** 지금부터 ms 동안 알림음을 잠가요. 이미 잠가 둔 스트림은 그대로 두고 복구 시각만 늘려요. */
+    private fun holdChime(ms: Long) {
+        if (!active || isSpeaking()) return
+        val am = audioManager()
+        if (am != null) {
+            for (s in chime.streams) {
+                // 이미 꺼 둔 스트림(주인 설정) · 지금 음악이 나고 있는 미디어 스트림은 건드리지 않아요
+                val userMuted = runCatching { am.isStreamMute(s) }.getOrDefault(false)
+                val musicBusy = s == AudioManager.STREAM_MUSIC && runCatching { am.isMusicActive }.getOrDefault(false)
+                if (!chime.shouldMute(s, userMuted || musicBusy)) continue
+                val ok = runCatching { am.adjustStreamVolume(s, AudioManager.ADJUST_MUTE, 0) }.isSuccess
+                if (!ok) chime.muteFailed(s)
+            }
+        }
+        main.removeCallbacks(chimeRestore)
+        main.postDelayed(chimeRestore, maxOf(1L, ms))
+    }
+
+    /** 내가 끈 스트림만 곧바로 되돌려요. 두 번 불러도 안전해요(기억이 비면 아무것도 안 해요). */
+    private fun restoreChime() {
+        main.removeCallbacks(chimeRestore)
+        val streams = chime.drainUnmute()
+        if (streams.isEmpty()) return
+        val am = audioManager() ?: return
+        for (s in streams) runCatching { am.adjustStreamVolume(s, AudioManager.ADJUST_UNMUTE, 0) }
+    }
+
+    private fun restoreChimeNow() {
+        if (Looper.myLooper() == Looper.getMainLooper()) restoreChime() else main.post { restoreChime() }
+    }
+
+    /** 멈춤: 방금 취소 삑까지 300ms 덮은 뒤 반드시 되돌려요. */
+    private fun releaseChimeSoon(ms: Long = 300L) {
+        main.removeCallbacks(chimeRestore)
+        main.postDelayed(chimeRestore, maxOf(1L, ms))
     }
 
     // ────────────────────────────── 다이브 두뇌 루프 (작업 스레드) ──────────────────────────────

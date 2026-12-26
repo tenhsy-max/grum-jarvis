@@ -100,11 +100,108 @@ object DiveRules {
         return triggerGoal(s) ?: s
     }
 
-    /** 사용자를 기다리는 상태(대기·질문)에서만 연속 침묵을 센다. 실행 중 침묵은 세지 않아요. */
-    fun silenceCount(prev: Int, awaitingUser: Boolean): Int = if (awaitingUser) maxOf(0, prev) + 1 else 0
+    // ───────────── 연속 음성 듣기 · 삑 소리 끄기 규칙 ─────────────
+    // 실기기 제보(2026-12-26): "다이브모드에서 켰다가 꺼질 때마다 소리가 나는거 없애고,
+    // 계속 음성모드 켜지게 — 4번 정도 일하고 못 알아들으면 자동으로 꺼져"
+    //  → 말이 없거나 일시 오류가 이어져도 다이브는 스스로 꺼지지 않아요. 다시 듣는 간격만 천천히 늘려요.
 
-    /** 2회 연속 침묵이면 깔끔히 종료. */
-    fun endsAfterSilence(consecutive: Int, awaitingUser: Boolean): Boolean = awaitingUser && consecutive >= 2
+    /** 말을 못 알아들었을 때(ERROR_NO_MATCH · ERROR_SPEECH_TIMEOUT) 다시 듣기까지 간격: 350 → 600 → 1000ms(상한). */
+    fun silenceBackoffMs(consecutive: Int): Long = when {
+        consecutive <= 1 -> 350L
+        consecutive == 2 -> 600L
+        else -> 1000L
+    }
+
+    /** 말소리를 들은(부분 결과 포함) 바로 뒤 다시 듣기까지 간격 — 바로 듣는 느낌을 지켜요. */
+    const val LISTEN_AFTER_SPEECH_MS = 250L
+
+    /** 일시 오류(네트워크·오디오·서버·바쁨 등) 재시도 간격: 500 → 1000 → 2000 → 4000 → 5000ms(상한). */
+    fun retryBackoffMs(retry: Int): Long = when {
+        retry <= 1 -> 500L
+        retry == 2 -> 1000L
+        retry == 3 -> 2000L
+        retry == 4 -> 4000L
+        else -> 5000L
+    }
+
+    // android.speech.SpeechRecognizer 오류 번호와 같은 값 — Android 없이 JUnit 으로 시험하려고 적어 둬요.
+    const val ERR_NETWORK_TIMEOUT = 1
+    const val ERR_NETWORK = 2
+    const val ERR_AUDIO = 3
+    const val ERR_SERVER = 4
+    const val ERR_CLIENT = 5
+    const val ERR_SPEECH_TIMEOUT = 6
+    const val ERR_NO_MATCH = 7
+    const val ERR_RECOGNIZER_BUSY = 8
+    const val ERR_INSUFFICIENT_PERMISSIONS = 9
+    const val ERR_TOO_MANY_REQUESTS = 10
+    const val ERR_SERVER_DISCONNECTED = 11
+    const val ERR_LANGUAGE_NOT_SUPPORTED = 12
+    const val ERR_LANGUAGE_UNAVAILABLE = 13
+
+    /** 가만히 있어서 못 알아들은 오류 — 다이브를 끄지 않고 천천히 다시 들어요. */
+    fun isSilenceError(error: Int): Boolean = error == ERR_NO_MATCH || error == ERR_SPEECH_TIMEOUT
+
+    /** 다시 들어도 소용없는 오류 — 이때만 다이브 듣기를 멈춰요(마이크 권한 없음·한국어 인식 없음). */
+    fun isFatalListenError(error: Int): Boolean =
+        error == ERR_INSUFFICIENT_PERMISSIONS || error == ERR_LANGUAGE_NOT_SUPPORTED || error == ERR_LANGUAGE_UNAVAILABLE
+
+    /** 연속으로 말을 못 알아들은 횟수. 다시 듣는 간격을 늘리는 데만 쓰고, 이 값으로 다이브를 끄지 않아요. */
+    fun silenceCount(prev: Int): Int = maxOf(0, prev) + 1
+
+    /** 말이 없어도(대기·질문 중이어도) 다이브는 스스로 꺼지지 않아요 — 예전 "2회 연속 침묵이면 종료" 정책을 없앴어요. */
+    fun endsAfterSilence(consecutive: Int, awaitingUser: Boolean): Boolean = false
+
+    // 듣기 인텐트의 문장 끝(endpointer) 힌트 — 조용한 방에서 1초마다 껐다 켜지 않게 여유를 둬요.
+    // (음성 인식기·기기에 따라 무시될 수 있어요)
+    const val LISTEN_MIN_LENGTH_MS = 800
+    const val LISTEN_COMPLETE_SILENCE_MS = 1200
+    const val LISTEN_POSSIBLY_COMPLETE_SILENCE_MS = 600
+
+    // 삑 소리(알림음)를 잠가 두는 시간 — 듣기 시작·끝 바로 그 순간만 덮어요.
+    const val CHIME_START_HOLD_MS = 700L
+    const val CHIME_READY_HOLD_MS = 450L
+    const val CHIME_STOP_HOLD_MS = 600L
+    const val CHIME_RESULT_HOLD_MS = 350L
+
+    /**
+     * 삑 소리를 잠깐 끄는 동안의 상태 기계 — AudioManager 없이 시험하는 순수 Kotlin.
+     * 실제 음량 조절(ADJUST_MUTE / ADJUST_UNMUTE)은 DiveService 가 하고, 여기서는 "내가 끈 것만 되돌린다"는 짝만 지켜요.
+     * - streams 에 넘긴 스트림(예: STREAM_SYSTEM · STREAM_NOTIFICATION · STREAM_MUSIC)만 끌 수 있어요.
+     *   STREAM_ALARM · STREAM_RING · STREAM_VOICE_CALL 은 넣지 않아요.
+     * - 이미 주인이 꺼 둔 스트림이나 지금 소리가 나고 있는 스트림(blocked)은 건드리지 않아요 —
+     *   나중에 되돌리며 주인 설정을 켜 버리거나 듣던 소리를 끊으면 안 돼요.
+     * - 끄지 못한 스트림(방해 금지 DND 등)은 muteFailed 로 빼요.
+     * - drainUnmute 는 한 번만 돌려줘요(두 번 불러도 두 번 풀지 않아요).
+     */
+    class ChimeGuard(val streams: List<Int>) {
+        private val muted = LinkedHashSet<Int>()
+
+        /** true 면 지금 ADJUST_MUTE 를 보낼 것. 허용 목록 밖·이미 주인이 꺼 둔 스트림·이미 내가 끈 스트림·blocked 이면 false. */
+        fun shouldMute(stream: Int, blocked: Boolean): Boolean {
+            if (stream !in streams) return false
+            if (blocked) return false
+            return muted.add(stream)
+        }
+
+        /** ADJUST_MUTE 가 실패했어요 → 기억에서 빼서 나중에 엉뚱하게 풀지 않게 해요. */
+        fun muteFailed(stream: Int) {
+            muted.remove(stream)
+        }
+
+        /** 되돌릴(ADJUST_UNMUTE) 스트림 목록. 돌려주면 기억이 비워져요. */
+        fun drainUnmute(): List<Int> {
+            if (muted.isEmpty()) return emptyList()
+            val out = muted.toList()
+            muted.clear()
+            return out
+        }
+
+        /** 지금 잠가 둔 스트림이 있나. */
+        fun isHolding(): Boolean = muted.isNotEmpty()
+
+        fun holds(stream: Int): Boolean = muted.contains(stream)
+    }
 
     /** "off" · "running" · "listening" */
     fun phase(active: Boolean, standby: Boolean, waiting: Boolean): String = when {

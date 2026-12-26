@@ -48,13 +48,108 @@ class DiveRulesTest {
         assertEquals("", DiveRules.goalFrom("다이브"))
     }
 
-    @Test fun countsSilenceOnlyWhileWaitingForTheUser() {
-        assertEquals(1, DiveRules.silenceCount(0, true))
-        assertEquals(2, DiveRules.silenceCount(1, true))
-        assertEquals(0, DiveRules.silenceCount(5, false)) // running: not counted
-        assertTrue(DiveRules.endsAfterSilence(2, true))
+    @Test fun countsSilenceWithoutEverEndingDive() {
+        assertEquals(1, DiveRules.silenceCount(0))
+        assertEquals(2, DiveRules.silenceCount(1))
+        assertEquals(6, DiveRules.silenceCount(5))
+        assertEquals(1, DiveRules.silenceCount(-3))
+        // 말이 없어도 다이브는 스스로 꺼지지 않아요 (예전: 2회 연속 침묵이면 종료)
+        assertFalse(DiveRules.endsAfterSilence(2, true))
+        assertFalse(DiveRules.endsAfterSilence(99, true))
         assertFalse(DiveRules.endsAfterSilence(2, false))
         assertFalse(DiveRules.endsAfterSilence(1, true))
+    }
+
+    @Test fun silenceBackoffGrowsGentlyThenStaysCapped() {
+        assertEquals(350L, DiveRules.silenceBackoffMs(0))
+        assertEquals(350L, DiveRules.silenceBackoffMs(1))
+        assertEquals(600L, DiveRules.silenceBackoffMs(2))
+        assertEquals(1000L, DiveRules.silenceBackoffMs(3))
+        assertEquals(1000L, DiveRules.silenceBackoffMs(4))
+        assertEquals(1000L, DiveRules.silenceBackoffMs(50))
+        // 말소리를 들으면 다시 250ms 로 빠르게
+        assertEquals(250L, DiveRules.LISTEN_AFTER_SPEECH_MS)
+    }
+
+    @Test fun transientErrorsRetryWithCappedExponentialBackoff() {
+        assertEquals(500L, DiveRules.retryBackoffMs(0))
+        assertEquals(500L, DiveRules.retryBackoffMs(1))
+        assertEquals(1000L, DiveRules.retryBackoffMs(2))
+        assertEquals(2000L, DiveRules.retryBackoffMs(3))
+        assertEquals(4000L, DiveRules.retryBackoffMs(4))
+        assertEquals(5000L, DiveRules.retryBackoffMs(5))
+        assertEquals(5000L, DiveRules.retryBackoffMs(20))
+    }
+
+    @Test fun onlyHardErrorsEndListening() {
+        // 가만히 있어 못 알아들은 오류 — 다이브를 끄지 않고 다시 들어요
+        assertTrue(DiveRules.isSilenceError(DiveRules.ERR_NO_MATCH))
+        assertTrue(DiveRules.isSilenceError(DiveRules.ERR_SPEECH_TIMEOUT))
+        // 일시 오류(네트워크·오디오·서버·클라이언트·바쁨·요청 과다·서버 끊김) — 끄지 않고 재시도
+        for (e in listOf(
+            DiveRules.ERR_NETWORK_TIMEOUT, DiveRules.ERR_NETWORK, DiveRules.ERR_AUDIO, DiveRules.ERR_SERVER,
+            DiveRules.ERR_CLIENT, DiveRules.ERR_RECOGNIZER_BUSY, DiveRules.ERR_TOO_MANY_REQUESTS, DiveRules.ERR_SERVER_DISCONNECTED,
+        )) {
+            assertFalse("error $e", DiveRules.isSilenceError(e))
+            assertFalse("error $e", DiveRules.isFatalListenError(e))
+        }
+        // 다시 들어도 소용없는 오류만 멈춰요 (권한 없음·한국어 인식 없음)
+        for (e in listOf(DiveRules.ERR_INSUFFICIENT_PERMISSIONS, DiveRules.ERR_LANGUAGE_NOT_SUPPORTED, DiveRules.ERR_LANGUAGE_UNAVAILABLE)) {
+            assertFalse("error $e", DiveRules.isSilenceError(e))
+            assertTrue("error $e", DiveRules.isFatalListenError(e))
+        }
+        // android.speech.SpeechRecognizer 상수와 같은 번호인지 못 박아 둬요
+        assertEquals(1, DiveRules.ERR_NETWORK_TIMEOUT)
+        assertEquals(2, DiveRules.ERR_NETWORK)
+        assertEquals(3, DiveRules.ERR_AUDIO)
+        assertEquals(4, DiveRules.ERR_SERVER)
+        assertEquals(5, DiveRules.ERR_CLIENT)
+        assertEquals(6, DiveRules.ERR_SPEECH_TIMEOUT)
+        assertEquals(7, DiveRules.ERR_NO_MATCH)
+        assertEquals(8, DiveRules.ERR_RECOGNIZER_BUSY)
+        assertEquals(9, DiveRules.ERR_INSUFFICIENT_PERMISSIONS)
+        assertEquals(12, DiveRules.ERR_LANGUAGE_NOT_SUPPORTED)
+        assertEquals(13, DiveRules.ERR_LANGUAGE_UNAVAILABLE)
+    }
+
+    @Test fun chimeGuardMutesOnlyWhatItMutedAndRestoresOnce() {
+        val g = DiveRules.ChimeGuard(listOf(1, 5, 3)) // STREAM_SYSTEM · STREAM_NOTIFICATION · STREAM_MUSIC
+        // 주인이 이미 꺼 둔 스트림(알림음 꺼 둠)은 건드리지 않아요
+        assertFalse(g.shouldMute(5, blocked = true))
+        assertFalse(g.holds(5))
+        // 처음 끄는 스트림만 true → 두 번째부터는 이미 끈 것이라 false(짝 안 맞는 중복 방지)
+        assertTrue(g.shouldMute(1, blocked = false))
+        assertFalse(g.shouldMute(1, blocked = false))
+        assertTrue(g.isHolding())
+        // 허용 목록 밖 — STREAM_ALARM(4)·STREAM_RING(2)·STREAM_VOICE_CALL(0) 등은 절대 끄지 않아요
+        assertFalse(g.shouldMute(4, blocked = false))
+        assertFalse(g.shouldMute(2, blocked = false))
+        assertFalse(g.shouldMute(0, blocked = false))
+        assertFalse(g.holds(4))
+        // 미디어 스트림은 지금 음악이 나고 있으면(blocked) 건드리지 않고, 조용할 때만 잠가요
+        assertFalse(g.shouldMute(3, blocked = true))
+        assertFalse(g.holds(3))
+        assertTrue(g.shouldMute(3, blocked = false))
+        assertTrue(g.holds(3))
+        assertEquals(listOf(1, 3), g.drainUnmute())
+        // 한 번 되돌린 뒤에는 아무것도 안 돌려줘요(두 번 UNMUTE 안 함)
+        assertTrue(g.drainUnmute().isEmpty())
+        assertFalse(g.isHolding())
+        // 1 → 5 를 끄면 끈 순서대로 한 번에 돌려줘요
+        assertTrue(g.shouldMute(1, false))
+        assertTrue(g.shouldMute(5, false))
+        assertEquals(listOf(1, 5), g.drainUnmute())
+    }
+
+    @Test fun chimeGuardForgetsStreamsThatFailedToMute() {
+        val g = DiveRules.ChimeGuard(listOf(1, 5, 3))
+        assertTrue(g.shouldMute(5, blocked = false)) // 방해 금지(DND)로 SecurityException → muteFailed
+        g.muteFailed(5)
+        assertFalse(g.holds(5))
+        assertTrue(g.drainUnmute().isEmpty()) // 실패한 스트림을 나중에 UNMUTE 하지 않아요
+        // 다음에 다시 시도 가능
+        assertTrue(g.shouldMute(5, blocked = false))
+        assertEquals(listOf(5), g.drainUnmute())
     }
 
     @Test fun showsThePhaseAndMessages() {

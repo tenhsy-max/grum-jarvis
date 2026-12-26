@@ -3,6 +3,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Ultron's ears (VoicePlugin.kt): asked for the first time you tap the core. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- 다이브 삑 소리 끄기 (DiveService.kt): 듣기 시작·끝 순간에만 STREAM_SYSTEM·STREAM_NOTIFICATION 을 잠깐 mute 한다. 설치 때 자동 허용(사용자 창 없음) -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <!-- Vision: asked for the first time you open the camera. -->
     <uses-permission android:name="android.permission.CAMERA" />

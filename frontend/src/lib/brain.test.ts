@@ -128,6 +128,27 @@ describe('answers', () => {
     })));
     expect(await all(routes(link, { openrouter: OR }, ask, null, false)[0])).toBe('One two.');
   });
+  it('a direct route also answers on an old WebView: no AbortSignal.any, no TextDecoderStream', async () => {
+    const bytes = new TextEncoder().encode(`${sse('안녕 ')}\n\n${sse('구름.')}\n\n`);
+    const cut = bytes.findIndex((b) => b > 0x7f) + 1; // split inside a Korean character
+    vi.stubGlobal('fetch', async () => new Response(new ReadableStream({
+      start(c) {
+        c.enqueue(bytes.slice(0, cut));
+        c.enqueue(bytes.slice(cut));
+        c.close();
+      },
+    })));
+    const anyDesc = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
+    const realTextDecoderStream = globalThis.TextDecoderStream;
+    Object.defineProperty(AbortSignal, 'any', { value: undefined, configurable: true, writable: true });
+    vi.stubGlobal('TextDecoderStream', undefined);
+    try {
+      expect(await all(routes(link, { openrouter: OR }, ask, null, false)[0])).toBe('안녕 구름.');
+    } finally {
+      if (anyDesc) Object.defineProperty(AbortSignal, 'any', anyDesc);
+      vi.stubGlobal('TextDecoderStream', realTextDecoderStream);
+    }
+  });
   it('a refused key and a stop both end it', async () => {
     native.reply = (c) => { if (c.endsWith('|cloud')) throw '401'; };
     await expect(all(nvidia())).rejects.toThrow('401');
@@ -201,6 +222,19 @@ describe('구름(clover) 프리셋', () => {
     expect(await tryClover(CLOVER_BASE, cloverKey, 'grum')).toBe('');
     vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 401 })));
     expect(await tryClover(CLOVER_BASE, cloverKey, 'grum')).toMatch(/didn’t accept the key/);
+  });
+  it('connects from an older WebView that has no AbortSignal.any (Galaxy A42 5G)', async () => {
+    const l = { ...link, cloudBase: CLOVER_BASE, cloudKey: cloverKey };
+    const [route] = routes(l, {}, ask, null, false);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: '안녕하세요' } }] })}\n\ndata: [DONE]\n`, { status: 200 })));
+    const saved = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
+    Object.defineProperty(AbortSignal, 'any', { value: undefined, configurable: true, writable: true });
+    try {
+      expect(await all(route)).toBe('안녕하세요');
+      expect(await tryClover(CLOVER_BASE, cloverKey, 'grum')).toBe('');
+    } finally {
+      if (saved) Object.defineProperty(AbortSignal, 'any', saved);
+    }
   });
   it('keeps clover ahead of the free cloud keys, and leaves other custom AIs behind the paid switch', () => {
     vi.stubEnv('VITE_ALLOW_PAID', '1');

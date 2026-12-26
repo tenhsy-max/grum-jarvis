@@ -89,3 +89,14 @@ it('says so when it could not check', async () => {
   vi.stubGlobal('fetch', async () => Promise.reject(new Error('offline')));
   expect(await facts('search for cheap flights', go())).toMatch(/couldn’t check/);
 });
+
+it('still looks facts up on an older WebView without AbortSignal.any', async () => {
+  phone.page = RESULT;
+  const saved = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
+  Object.defineProperty(AbortSignal, 'any', { value: undefined, configurable: true, writable: true });
+  try {
+    expect(await facts('search for the height of mount kenya', go())).toMatch(/5,199 metres/);
+  } finally {
+    if (saved) Object.defineProperty(AbortSignal, 'any', saved);
+  }
+});

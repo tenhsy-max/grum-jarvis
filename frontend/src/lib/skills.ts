@@ -3,6 +3,7 @@
  * The facts are looked up first and handed to the AI with your question, so any AI can use them, Gemma too.
  */
 import { invoke } from '@tauri-apps/api/core';
+import { anySignal } from './abort';
 
 // ------------------------------------------------------------------- remember
 const MEMORY = 'ultron.phone.memory';
@@ -134,7 +135,7 @@ async function web(query: string, signal: AbortSignal): Promise<string[]> {
 export async function facts(said: string, signal: AbortSignal): Promise<string> {
   const want = wants(said);
   if (!want) return '';
-  const soon = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
+  const soon = anySignal([signal, AbortSignal.timeout(12_000)]);
   const day = new Date().toDateString();
   try {
     if (want.kind === 'weather') return ` Live data, ${day}. ${await weather(want.query, soon)} Give round numbers.`;

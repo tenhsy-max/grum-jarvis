@@ -4,6 +4,7 @@
  * One that fails hands over to the next, which on the PC is OmniRoute's job.
  */
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { anySignal } from './abort';
 import { withImage, type PhoneLink } from './phone';
 import { clearVaultPcKeys, readVaultPcKeys, writeVaultPcKeys, type VaultPcKeys } from './vault';
 
@@ -209,10 +210,24 @@ async function* native(command: string, args: object, signal: AbortSignal): Asyn
 
 const NO_CORS = /^https:\/\/(integrate\.api\.nvidia\.com|api\.anthropic\.com|api\.z\.ai)\//; // refuse web pages
 
+/** Text out of a response body without TextDecoderStream (Chromium 105+), for older WebViews. */
+function textStream(body: ReadableStream<Uint8Array>): ReadableStream<string> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  return new ReadableStream<string>({
+    async pull(controller) {
+      const { done, value } = await reader.read();
+      if (done) controller.close();
+      else if (value) controller.enqueue(decoder.decode(value, { stream: true }));
+    },
+    cancel: (reason) => reader.cancel(reason),
+  });
+}
+
 async function* web(url: string, key: string, body: string, signal: AbortSignal): AsyncGenerator<string> {
   const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body, signal });
   if (!r.ok || !r.body) throw new Error(String(r.status));
-  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+  const reader = (typeof TextDecoderStream === 'function' ? r.body.pipeThrough(new TextDecoderStream()) : textStream(r.body)).getReader();
   let buf = '';
   for (;;) {
     const { done, value } = await reader.read();
@@ -240,7 +255,7 @@ export async function* answer(route: Route, messages: Msg[], image: string | nul
   if (!('url' in route)) return yield* native('gemma', gemmaArgs(messages, image), signal);
   const quiet = new AbortController();
   const timer = setTimeout(() => quiet.abort(new Error('slow')), PATIENCE);
-  const both = AbortSignal.any([signal, quiet.signal]);
+  const both = anySignal([signal, quiet.signal]);
   const body = JSON.stringify({ ...route.body, stream: true });
   try {
     for await (const line of NO_CORS.test(route.url)

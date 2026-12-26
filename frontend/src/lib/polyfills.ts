@@ -19,4 +19,22 @@ export function ensureRandomUUID(c: Crypto | undefined = globalThis.crypto): voi
   Object.defineProperty(c, 'randomUUID', { value: uuid, configurable: true, writable: true });
 }
 
+/**
+ * `AbortSignal.timeout` exists from Chromium 103. A WebView older than that gets the same thing:
+ * a signal that aborts after `ms` with a TimeoutError, as the standard describes.
+ */
+export function ensureAbortSignalTimeout(Ctor: typeof AbortSignal = AbortSignal, setTimer: (fn: () => void, ms: number) => unknown = setTimeout): void {
+  if (typeof Ctor.timeout === 'function') return;
+  Object.defineProperty(Ctor, 'timeout', {
+    configurable: true,
+    writable: true,
+    value: (ms: number): AbortSignal => {
+      const c = new AbortController();
+      setTimer(() => c.abort(new DOMException('signal timed out', 'TimeoutError')), ms);
+      return c.signal;
+    },
+  });
+}
+
 ensureRandomUUID();
+ensureAbortSignalTimeout();

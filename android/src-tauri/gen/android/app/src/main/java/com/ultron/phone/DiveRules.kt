@@ -158,49 +158,95 @@ object DiveRules {
     const val LISTEN_COMPLETE_SILENCE_MS = 1200
     const val LISTEN_POSSIBLY_COMPLETE_SILENCE_MS = 600
 
-    // 삑 소리(알림음)를 잠가 두는 시간 — 듣기 시작·끝 바로 그 순간만 덮어요.
-    const val CHIME_START_HOLD_MS = 700L
-    const val CHIME_READY_HOLD_MS = 450L
-    const val CHIME_STOP_HOLD_MS = 600L
-    const val CHIME_RESULT_HOLD_MS = 350L
+    /** 비프음 관련 알려진(비공개) extra — 지원하는 인식기(구글 음성 서비스 등)에선 시작·종료 비프음이 꺼져요. 모르는 기기는 그냥 무시해요. */
+    const val EXTRA_DICTATE_BEEP = "android.speech.extra.DICTATE_BEEP"
+
+    // 삑 소리(알림음) 잠금 시간 — 삼성 One UI(갤럭시 A42) 실기기 제보(2026-12-26 "말할 때마다 소리나는데") 뒤로
+    // 실제 비프음이 콜백보다 늦게 나는 기기까지 덮도록 넉넉하게 잡았어요.
+    // 듣는 동안(startListen ~ onResults/onError + CHIME_GRACE_MS)에는 계속 이어서 잠그고(chimeTick),
+    // TTS 로 말하기 전(speak) · 멈춤(end) · 서비스 종료(onDestroy)에는 반드시 되돌려요.
+    const val CHIME_START_HOLD_MS = 1800L
+    const val CHIME_READY_HOLD_MS = 1200L
+    const val CHIME_STOP_HOLD_MS = 1200L
+    const val CHIME_RESULT_HOLD_MS = 1000L
+    /** 결과·오류 콜백 처리 뒤에도 이만큼 더 덮어요 — 다음 듣기가 시작되기 전 갭의 삑까지 막아요. */
+    const val CHIME_GRACE_MS = 1500L
+    /** 듣는 동안 잠금을 잇는 심장 박동 간격. */
+    const val CHIME_TICK_MS = 250L
+    /** 듣는 중인데 인식기 콜백이 이만큼 없으면(멈춘 인식기 등) 안전하게 잠금을 스스로 풀어요. */
+    const val CHIME_LISTEN_WATCHDOG_MS = 8000L
+    /** isMusicActive 가 이만큼 넘게 계속 켜져 있어야 '사용자가 진짜 음악을 듣는 중'으로 봐요 — 비프음 잔여·TTS 는 짧거나 걸러져요. */
+    const val MUSIC_BUSY_MS = 2000L
+    /** 백업한 원래 음량을 모를 때 표시. */
+    const val VOLUME_UNKNOWN = -1
+
+    /** 결과·오류 콜백 뒤 잠금 유지 시간 = 결과 홀드 + 여유(다음 듣기 시작 전 갭까지 덮어요). */
+    fun chimeAfterResultMs(): Long = CHIME_RESULT_HOLD_MS + CHIME_GRACE_MS
 
     /**
-     * 삑 소리를 잠깐 끄는 동안의 상태 기계 — AudioManager 없이 시험하는 순수 Kotlin.
-     * 실제 음량 조절(ADJUST_MUTE / ADJUST_UNMUTE)은 DiveService 가 하고, 여기서는 "내가 끈 것만 되돌린다"는 짝만 지켜요.
-     * - streams 에 넘긴 스트림(예: STREAM_SYSTEM · STREAM_NOTIFICATION · STREAM_MUSIC)만 끌 수 있어요.
+     * 지금 잠금을 유지할 때인가 — 다이브가 켜져 있고 TTS 로 말하는 중이 아니며,
+     * 듣고 있거나(listening) 잠금 만료(holdUntil) 전일 때.
+     */
+    fun chimeShouldHold(active: Boolean, speaking: Boolean, listening: Boolean, holdUntil: Long, now: Long): Boolean =
+        active && !speaking && (listening || now < holdUntil)
+
+    /** 듣는 중이면 잠금 만료 시각을 지금부터 CHIME_READY_HOLD_MS 뒤로 계속 미뤄요. 아니면 그대로. */
+    fun chimeExtendUntil(now: Long, holdUntil: Long, listening: Boolean): Long =
+        if (listening) maxOf(holdUntil, now + CHIME_READY_HOLD_MS) else holdUntil
+
+    /** isMusicActive 가 MUSIC_BUSY_MS 넘게 계속 켜져 있어야 '사용자가 진짜 음악을 듣는 중' — 비프음 잔여는 이보다 짧아요. */
+    fun musicIsReallyPlaying(active: Boolean, activeForMs: Long): Boolean = active && activeForMs >= MUSIC_BUSY_MS
+
+    /**
+     * 삑 소리를 잠그는 동안의 상태 기계 — AudioManager 없이 시험하는 순수 Kotlin.
+     * 실제 음량 조절(ADJUST_MUTE → setStreamVolume(0), 복원)은 DiveService 가 하고, 여기서는
+     * "내가 잠근 것만, 한 번만, 원래 음량 그대로 되돌린다"는 짝만 지켜요.
+     * - streams 에 넘긴 스트림(예: STREAM_SYSTEM · STREAM_NOTIFICATION · STREAM_MUSIC)만 잠글 수 있어요.
      *   STREAM_ALARM · STREAM_RING · STREAM_VOICE_CALL 은 넣지 않아요.
      * - 이미 주인이 꺼 둔 스트림이나 지금 소리가 나고 있는 스트림(blocked)은 건드리지 않아요 —
      *   나중에 되돌리며 주인 설정을 켜 버리거나 듣던 소리를 끊으면 안 돼요.
-     * - 끄지 못한 스트림(방해 금지 DND 등)은 muteFailed 로 빼요.
-     * - drainUnmute 는 한 번만 돌려줘요(두 번 불러도 두 번 풀지 않아요).
+     * - 잠그지 못한 스트림(방해 금지 DND 등)은 muteFailed 로 빼요.
+     * - drainRestore / drainUnmute 는 한 번만 돌려줘요(두 번 불러도 두 번 풀지 않아요).
      */
     class ChimeGuard(val streams: List<Int>) {
-        private val muted = LinkedHashSet<Int>()
+        /** 잠근 스트림 → 잠그기 전 사용자 음량(VOLUME_UNKNOWN = 모름). 잠근 순서를 지켜요. */
+        private val muted = LinkedHashMap<Int, Int>()
 
-        /** true 면 지금 ADJUST_MUTE 를 보낼 것. 허용 목록 밖·이미 주인이 꺼 둔 스트림·이미 내가 끈 스트림·blocked 이면 false. */
-        fun shouldMute(stream: Int, blocked: Boolean): Boolean {
+        /** true 면 지금 잠글 것. blocked(주인이 이미 꺼 둠 · 진짜 음악 재생 중)이면 false. 원래 음량은 모름으로 기록해요. */
+        fun shouldMute(stream: Int, blocked: Boolean): Boolean = shouldMute(stream, blocked, VOLUME_UNKNOWN)
+
+        /** true 면 지금 이 스트림을 잠글 것. originalVolume 은 내가 건드리기 전 사용자 음량(setStreamVolume 복원용). */
+        fun shouldMute(stream: Int, blocked: Boolean, originalVolume: Int): Boolean {
             if (stream !in streams) return false
             if (blocked) return false
-            return muted.add(stream)
+            if (muted.containsKey(stream)) return false
+            muted[stream] = originalVolume
+            return true
         }
 
-        /** ADJUST_MUTE 가 실패했어요 → 기억에서 빼서 나중에 엉뚱하게 풀지 않게 해요. */
+        /** 잠그지 못했어요 → 기억에서 빼서 나중에 엉뚱하게 풀지 않게 해요. */
         fun muteFailed(stream: Int) {
             muted.remove(stream)
         }
 
-        /** 되돌릴(ADJUST_UNMUTE) 스트림 목록. 돌려주면 기억이 비워져요. */
-        fun drainUnmute(): List<Int> {
+        /** 되돌릴 (스트림, 원래 음량) 목록. 돌려주면 기억이 비워져요 — 두 번 불러도 한 번만 복원해요. */
+        fun drainRestore(): List<Pair<Int, Int>> {
             if (muted.isEmpty()) return emptyList()
-            val out = muted.toList()
+            val out = muted.entries.map { it.key to it.value }
             muted.clear()
             return out
         }
 
+        /** 되돌릴 스트림 목록. 돌려주면 기억이 비워져요(원래 음량은 drainRestore 로 받아요). */
+        fun drainUnmute(): List<Int> = drainRestore().map { it.first }
+
         /** 지금 잠가 둔 스트림이 있나. */
         fun isHolding(): Boolean = muted.isNotEmpty()
 
-        fun holds(stream: Int): Boolean = muted.contains(stream)
+        fun holds(stream: Int): Boolean = muted.containsKey(stream)
+
+        /** 잠그기 전 기억해 둔 원래 음량. 모르면 VOLUME_UNKNOWN. */
+        fun originalVolume(stream: Int): Int = muted[stream] ?: VOLUME_UNKNOWN
     }
 
     /** "off" · "running" · "listening" */

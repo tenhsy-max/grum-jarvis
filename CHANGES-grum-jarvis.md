@@ -349,3 +349,29 @@ Fork of `codeWithNitish01/OpenUltron` @ `ccca2bf` (Apache-2.0), modified 2026-12
 ## Verification
 - Kotlin `kotlinc` 24파일 0 errors · JUnit **66/66 통과**(기존 61 + 신규 5: silence backoff · retry backoff · 오류 분류 · ChimeGuard 2건)
 - `npx tsc -b` 통과 · `TZ=UTC npx vitest run` **57 files / 549 tests 통과**(dive.test.ts 15 → 21)
+
+
+---
+
+# CHANGES — 🔇 다이브 완전 무음 — 삼성 One UI 타이밍 · 미디어/알림 · 연속 잠금 (2026-12-26)
+
+실기기 제보(A42, `v1.0.4-b21`): *"말할 때마다 소리나는데"* — `설정 → 소리 및 진동 → 음량 → 시스템`을 0으로 내려도 들림.
+→ `STREAM_SYSTEM` 이 아니라 `STREAM_MUSIC` · `STREAM_NOTIFICATION` 쪽으로 나는 비프음 + 이전 `ChimeGuard` 의 짧은 홀드(700/450/600/350ms) · `isMusicActive` 예외가 원인이었어요.
+
+## Fixed (Android Kotlin)
+- **연속 무음 유지** (`DiveService.kt` · `DiveRules.kt`):
+  - `startListen()` ~ `onResults`/`onError` 처리 + `CHIME_GRACE_MS`(1500ms) 동안 `STREAM_SYSTEM` · `STREAM_NOTIFICATION` · `STREAM_MUSIC` 을 **연속으로 잠가요**.
+    콜백마다 `holdChime()` 으로 만료 시각을 늘리고, `chimeTick`(250ms) 이 `listening` 동안 만료를 계속 미뤄요. 안전 타이머: 듣는 중인데 인식기 콜백이 `CHIME_LISTEN_WATCHDOG_MS`(8000ms) 없으면 스스로 풀어요.
+  - 홀드 시간 확대: `CHIME_START_HOLD_MS=1800` · `CHIME_READY_HOLD_MS=1200` · `CHIME_STOP_HOLD_MS=1200` · `CHIME_RESULT_HOLD_MS=1000` + 결과·오류 뒤 `chimeAfterResultMs()`=2500ms.
+  - **ADJUST_MUTE → setStreamVolume(..., 0, 0)**: `ADJUST_MUTE` 를 먼저 보내고, 실제 음량(`getStreamVolume`)이 아직 0 이 아니면(삼성 One UI 에서 무시되는 경우) `setStreamVolume(s, 0, 0)` 으로 내려요.
+    잠그기 전 원래 음량을 `ChimeGuard` 에 백업하고, 복원 때 `ADJUST_UNMUTE` + `setStreamVolume(원래 음량, 0)` 으로 한 번만 되돌려요(`drainRestore`).
+  - **TTS 중 절대 안 잠금**: `speak()` 맨 앞에서 `restoreChime()`(즉시 복원) → TTS 가 끝나 다시 듣기 시작할 때 `holdChime()` 이 다시 잠가요. `chimeTick` 도 `isSpeaking()` 이면 즉시 복원.
+  - **미디어 예외 최소화**: `isMusicActive` 잔여(직전 비프음) · TTS 는 음악으로 치지 않고, 사용자가 실제로 음악·영상을 `MUSIC_BUSY_MS`(2000ms) 넘게 계속 재생 중일 때만 `STREAM_MUSIC` 을 건드리지 않아요.
+  - `android.speech.extra.DICTATE_BEEP=false` extra 를 듣기 인텐트에 추가(지원 기기는 비프음 자체가 꺼져요 · 모르는 기기는 무시).
+  - `STREAM_ALARM` · `STREAM_RING` · `STREAM_VOICE_CALL` 은 여전히 건드리지 않고, `onDestroy` · `end()`(300ms 덮은 뒤) · 시작 실패 시 반드시 복원.
+- `DiveRules.ChimeGuard`: `shouldMute(stream, blocked, originalVolume)` · `drainRestore(): List<Pair<Int, Int>>` · `originalVolume(stream)` 추가(2-인자 `shouldMute` · `drainUnmute` 도 유지).
+
+## Tests
+- JUnit `DiveRulesTest` +4건(23 → 27): 원래 음량 백업·1회 복원 · 홀드 상수/grace · 연속 잠금/말하는 중 잠금 금지/연장 · 음악 예외(비프음 잔여 vs 진짜 재생)
+- `npx tsc -b` 통과 · `TZ=UTC npx vitest run` 통과(dive.test.ts 갱신: 연속 잠금 · setStreamVolume 백업/복원 · DICTATE_BEEP extra)
+- Kotlin `kotlinc` 24파일 0 errors · JUnit 통과

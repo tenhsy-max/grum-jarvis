@@ -2,6 +2,9 @@ name: Android APK (구름 자비스)
 permissions:
   contents: write
 
+env:
+  PINNED_DEBUG_KEYSTORE_SHA256: "E2D769EF41D06C060A9DABE6F634E9A78A6A908D5BE2DA9CF0BC1467BB8F351D"
+
 on:
   workflow_dispatch:
   push:
@@ -88,9 +91,67 @@ jobs:
         run: |
           node -e "const fs=require('fs'),p='src-tauri/tauri.conf.json',c=JSON.parse(fs.readFileSync(p,'utf8'));c.identifier='com.ultron.phone';fs.writeFileSync(p,JSON.stringify(c,null,2));"
 
+      - name: 고정 서명 키 준비 (ANDROID_DEBUG_KEYSTORE_BASE64)
+        env:
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_DEBUG_KEYSTORE_BASE64:-}" ]; then
+            if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+              echo "::error title=고정 서명 키 없음::ANDROID_DEBUG_KEYSTORE_BASE64 시크릿이 없습니다."
+              exit 1
+            fi
+            echo "::warning title=고정 서명 키 없음::non-main 빌드라 임시 디버그 키로 서명합니다."
+            exit 0
+          fi
+          mkdir -p "$HOME/.android"
+          printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+          KS_SHA256=$(keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | grep -m1 'SHA256:' | awk '{print $2}' | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          echo "$HOME/.android/debug.keystore 준비 완료 ($(stat -c%s "$HOME/.android/debug.keystore") bytes)"
+          echo "keystore 인증서 SHA-256: $KS_SHA256"
+          if [ "$KS_SHA256" != "$PINNED_DEBUG_KEYSTORE_SHA256" ]; then
+            echo "::error title=고정 서명 키 불일치::시크릿 지문($KS_SHA256)이 고정 지문($PINNED_DEBUG_KEYSTORE_SHA256)과 다릅니다."
+            exit 1
+          fi
+          echo "USING_FIXED_KEYSTORE=1" >> "$GITHUB_ENV"
+          echo "KEYSTORE_SHA256=$KS_SHA256" >> "$GITHUB_ENV"
+
       - name: Build Android APK (debug, arm64)
         working-directory: android
         run: ../frontend/node_modules/.bin/tauri android build --apk --debug --target aarch64
+
+      - name: APK 서명 지문 확인 (apksigner, 고정 키 일치)
+        run: |
+          set -euo pipefail
+          if [ "${USING_FIXED_KEYSTORE:-}" != "1" ]; then
+            echo "non-main 빌드라 서명 지문 확인을 건너뜁니다."
+            exit 0
+          fi
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          APKSIGNER=$(ls -d "$SDK_ROOT"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner를 찾지 못했습니다 (SDK_ROOT=$SDK_ROOT)"
+            exit 1
+          fi
+          mapfile -t APKS < <(find android/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | sort)
+          if [ "${#APKS[@]}" -eq 0 ]; then
+            echo "::error::빌드된 APK 파일을 찾지 못했습니다."
+            exit 1
+          fi
+          for APK in "${APKS[@]}"; do
+            echo "== $APK"
+            "$APKSIGNER" verify --print-certs "$APK" | tee "$RUNNER_TEMP/apksigner-cert.txt"
+            ACTUAL=$(grep -m1 'certificate SHA-256 digest' "$RUNNER_TEMP/apksigner-cert.txt" | awk '{print $NF}' | tr -d ':' | tr '[:lower:]' '[:upper:]')
+            echo "APK 서명 지문      : $ACTUAL"
+            echo "keystore 지문      : $KEYSTORE_SHA256"
+            echo "고정(pinned) 지문  : $PINNED_DEBUG_KEYSTORE_SHA256"
+            if [ "$ACTUAL" != "$KEYSTORE_SHA256" ] || [ "$ACTUAL" != "$PINNED_DEBUG_KEYSTORE_SHA256" ]; then
+              echo "::error title=APK 서명 불일치::$APK 의 서명 지문이 고정 서명 키와 다릅니다."
+              exit 1
+            fi
+          done
+          echo "✅ APK 서명 지문이 고정 서명 키와 100% 일치합니다."
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

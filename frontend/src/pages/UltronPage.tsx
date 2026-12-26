@@ -27,6 +27,10 @@ import { hydrateVault } from '../lib/vault';
 import { parseCommand, runCommand } from '../lib/commands';
 import { fly, pilotReady, pilotState } from '../lib/pilot';
 import { allowDive, DIVE_ABOUT, DIVE_NEED_ACCESSIBILITY, DIVE_OFF, DIVE_RUNNING_HINT, diveState, diveStatusLine, diveTrigger, startDive, stopDive, type DiveState } from '../lib/dive';
+import { AUTO_SCAN_TIMEOUT_MS, CAMERA_OFF_REPLY, CAMERA_ON_REPLY, autoScanNotice, detectAutoScan, runAutoScan } from '../lib/autoScan';
+import { isNndConfirmNo, isNndConfirmYes, loadNndConfig, nndConfirmPrompt, nndPostedReply, parseNndCommand, postNndPlan, prepareNndPlan, saveNndConfig, type NndConfig, type NndPlan } from '../lib/nndBridge';
+import { parseHouseDownloadIntent, requestHouseDownload } from '../lib/houseDownload';
+import { isCloverBase } from '../lib/brain';
 import { facts, memoryCommand, memoryNote } from '../lib/skills';
 import { PhoneVision } from '../components/PhoneVision';
 import { IN_APP, VisionMode, visionFrame } from '../components/VisionMode';
@@ -613,6 +617,12 @@ export function UltronPage() {
   const vadRef = useRef({ floor: 0.01, aboveSince: 0, belowSince: 0, speech: false, speechStart: 0, recStart: 0 });
 
   const abortRef = useRef<AbortController | null>(null);
+  // 📷 자율 스캔 진행 중 표시(취소 제어기) · 💬 NND 확인 대기 중인 계획 · 🗂 NND 설정(이 기기에만)
+  const autoScanRef = useRef<AbortController | null>(null);
+  const nndPendingRef = useRef<{ plan: NndPlan } | null>(null);
+  const respondRef = useRef<((t: string, spoken?: boolean, photo?: string) => Promise<void>) | null>(null);
+  const [nnd, setNnd] = useState<NndConfig>(() => loadNndConfig());
+  const [nndSaved, setNndSaved] = useState('');
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
   const historyRef = useRef<Array<{ role: string; content: string }>>([]);
   const lastAskRef = useRef({ text: '', at: 0 }); // last question, to drop a doubled tap/echo
@@ -1038,6 +1048,13 @@ export function UltronPage() {
 
   const interrupt = useCallback(() => {
     runIdRef.current++;
+    // 자율 스캔이 돌고 있으면 함께 끊고 카메라를 꺼요(배터리·개인정보).
+    const scan = autoScanRef.current;
+    if (scan) {
+      autoScanRef.current = null;
+      scan.abort();
+      setVision(false);
+    }
     orbRef.current.tools = 0;
     orbRef.current.effort = 'easy';
     markSpoke(); // keep filtering echo of the cut-off reply
@@ -1156,20 +1173,62 @@ export function UltronPage() {
 
   // ------------------------------------------------------------- conversation
   const respond = useCallback(
-    async (text: string, spoken = false) => {
+    async (text: string, spoken = false, photo?: string) => {
       // The same sentence twice within a moment (double tap, a repeat from the recognizer) is one request.
-      const prevAsk = lastAskRef.current;
-      if (prevAsk.text === text && Date.now() - prevAsk.at < DUPLICATE_MS) return resume();
-      lastAskRef.current = { text, at: Date.now() };
+      // (photo 가 있으면 자율 스캔이 찍은 한 장을 들고 이어 가는 내부 호출이라 중복 검사를 건너뛰어요.)
+      if (!photo) {
+        const prevAsk = lastAskRef.current;
+        if (prevAsk.text === text && Date.now() - prevAsk.at < DUPLICATE_MS) return resume();
+        lastAskRef.current = { text, at: Date.now() };
+      }
       const runId = ++runIdRef.current;
       const abort = new AbortController();
       abortRef.current = abort;
+      // 새 말이 오면 진행 중인 자율 스캔은 즉시 취소하고 카메라를 꺼요("카메라 꺼" 포함).
+      const prevScan = autoScanRef.current;
+      if (prevScan) {
+        autoScanRef.current = null;
+        prevScan.abort();
+        setVision(false);
+      }
       const s = settingsRef.current;
       orbRef.current.effort = 'easy';
       orbRef.current.tools = 0;
       go('thinking');
-      say({ role: 'user', text });
+      if (!photo) say({ role: 'user', text });
       if (LEARN_VOICE.test(text)) setTour(VOICE);
+
+      // 말 한 줄로 끝나는 답(빠른 명령·NND 확인 등)을 말하고 듣기로 돌아가요.
+      const finishLine = async (line: string) => {
+        say({ role: 'ultron', text: line });
+        spokenRef.current = cleanForSpeech(line);
+        go('speaking');
+        await playBrowser(cleanForSpeech(line), runId);
+        if (runId !== runIdRef.current) return;
+        orbBeat('doneAt');
+        awakeRef.current = Date.now() + FOLLOW_UP_MS;
+        markSpoke();
+        setAwakeUntil(awakeRef.current);
+        abortRef.current = null;
+        resume();
+      };
+
+      // 💬 NND 확인 대기: "네"면 올리고 "아니"면 취소해요. 다른 말이면 확인을 버리고 그 말을 그대로 처리해요.
+      const pendingNnd = nndPendingRef.current;
+      if (pendingNnd) {
+        nndPendingRef.current = null;
+        if (isNndConfirmYes(text)) {
+          const posted = await postNndPlan(loadNndConfig(), pendingNnd.plan, { signal: abort.signal });
+          if (runId !== runIdRef.current) return;
+          await finishLine(posted.ok ? nndPostedReply(posted) : `NND에 올리지 못했어요. ${posted.message}`);
+          return;
+        }
+        if (isNndConfirmNo(text)) {
+          if (runId !== runIdRef.current) return;
+          await finishLine('알겠어요, NND에 올리지 않았어요.');
+          return;
+        }
+      }
 
       const view = onPhone() ? cameraCommand(text, camRef.current) : null;
       if (view) {
@@ -1177,6 +1236,58 @@ export function UltronPage() {
         if (view !== 'on' && view !== 'off') setCam(view);
         abortRef.current = null;
         return resume();
+      }
+      // 📷 자율 스캔: "이거 봐 줘" → 카메라 켜기 → 한 장 → 곧바로 끄기 → 구름 비전으로 답.
+      //    "카메라 꺼" → 진행 중인 스캔을 즉시 끊고 카메라를 꺼요. 항상 켜 두는 녹화는 없어요.
+      const auto = onPhone() && !photo ? detectAutoScan(text) : null;
+      if (auto?.kind === 'off') {
+        const scan = autoScanRef.current;
+        autoScanRef.current = null;
+        scan?.abort();
+        setVision(false);
+        await finishLine(CAMERA_OFF_REPLY);
+        return;
+      }
+      if (auto?.kind === 'on') {
+        setCam(auto.facing);
+        setVision(true);
+        await finishLine(CAMERA_ON_REPLY);
+        return;
+      }
+      if (auto?.kind === 'scan') {
+        if (visionRef.current) {
+          // 손으로 이미 카메라를 켜 둔 상태면 그대로 두고 그 한 장으로 답해요(계속 켜 둔 시각 모드).
+          if (auto.facing !== camRef.current) setCam(auto.facing);
+        } else {
+          const ctrl = new AbortController();
+          autoScanRef.current = ctrl;
+          say({ role: 'system', text: autoScanNotice(auto.facing) });
+          const myRun = runId;
+          const res = await runAutoScan(
+            auto,
+            {
+              open: (facing) => {
+                setCam(facing);
+                setVision(true);
+              },
+              grab: () => visionFrame.grab(),
+              close: () => setVision(false),
+              analyze: async (q, img) => {
+                if (autoScanRef.current === ctrl) autoScanRef.current = null;
+                await respondRef.current?.(q, spoken, img);
+                return 'ok';
+              },
+            },
+            { signal: ctrl.signal, timeoutMs: AUTO_SCAN_TIMEOUT_MS },
+          );
+          if (autoScanRef.current === ctrl) autoScanRef.current = null;
+          if (runIdRef.current !== myRun) return; // 새 말이 이어받았어요(취소 포함)
+          setVision(false); // 분석 전·후 어느 길로 끝나도 카메라는 꺼져요
+          if (!res.ok && res.message) say({ role: 'system', text: res.message });
+          abortRef.current = null;
+          resume();
+          return;
+        }
       }
       if (onPhone() && /^\W*(start |open |turn on )?pilot( mode)?( on)?\W*$/i.test(text)) {
         if (!flyingRef.current) tapPilot();
@@ -1202,6 +1313,33 @@ export function UltronPage() {
         }
         await beginDive(diveHit.goal);
         return go('idle');
+      }
+      // 💾 구름집 지식 다운로드: "구름집에 넣어 줘 https://…" — https·확장자·사설 IP 를 엄격히 검사한 뒤 clover /v1/house/remote 로.
+      if (!photo) {
+        const houseHit = parseHouseDownloadIntent(text);
+        if (houseHit) {
+          const l0 = loadLink();
+          const cfg = isCloverBase(l0.cloudBase || '') && l0.cloudKey?.trim() ? { base: l0.cloudBase, key: l0.cloudKey } : { base: '', key: '' };
+          const hres = await requestHouseDownload(cfg, houseHit.url, { signal: abort.signal });
+          if (runId !== runIdRef.current) return;
+          await finishLine(hres.ok ? `💾 ${hres.message}` : `구름집에 넣지 못했어요. ${hres.message}`);
+          return;
+        }
+        // 💬 NND 슬랙 보고 · 댓글: 바로 올리지 않고 "이렇게 올릴까요?" 확인을 먼저 받아요.
+        const hist = historyRef.current;
+        const lastReplyText = [...hist].reverse().find((m) => m.role === 'assistant' && m.content)?.content ?? replyRef.current ?? '';
+        const nndHit = parseNndCommand(text, cleanForSpeech(lastReplyText).slice(0, 800));
+        if (nndHit) {
+          const prep = await prepareNndPlan(loadNndConfig(), nndHit, { signal: abort.signal });
+          if (runId !== runIdRef.current) return;
+          if (!prep.ok) {
+            await finishLine(`NND: ${prep.message}`);
+            return;
+          }
+          nndPendingRef.current = { plan: prep.plan };
+          await finishLine(`💬 ${nndConfirmPrompt(prep.plan)}`);
+          return;
+        }
       }
       // 한국어 단축 명령: 서버 0회·무료·즉시 답 (시각·날짜·앱 열기·알람·타이머…).
       const quick = onPhone() && !flyingRef.current ? quickCommand(text) : null;
@@ -1312,7 +1450,7 @@ export function UltronPage() {
         });
       };
 
-      let image = shot ? shot.image : (visionRef.current && visionFrame.grab()) || null; // 화면 분석 중이면 그 화면, 아니면 카메라
+      let image = shot ? shot.image : photo ?? ((visionRef.current && visionFrame.grab()) || null); // 화면 분석 → 자율 스캔 한 장 → 카메라
       // A phone's camera takes a moment to start: wait for it rather than answer without looking.
       for (let i = 0; i < 50 && !shot && !image && onPhone() && visionRef.current; i++) {
         await new Promise((r) => setTimeout(r, 200));
@@ -1483,6 +1621,7 @@ export function UltronPage() {
     },
     [beginDive, endDive, go, orbBeat, playBrowser, playKokoro, resume, say],
   );
+  respondRef.current = respond;
 
   // 화면 분석: 오브 메뉴의 '화면 설명'·'문제 풀이'나 앱 안 '새 화면 찍기'로 돌아오면
   // 찍은 화면을 꺼내 문맥에 올리고 바로 설명을 시작한다.
@@ -2571,6 +2710,71 @@ export function UltronPage() {
                 </p>
               </fieldset>
             )}
+
+            <fieldset>
+              <legend>💬 NND 슬랙 보고</legend>
+              <label>
+                NND 주소
+                <input
+                  value={nnd.baseUrl}
+                  onChange={(e) => {
+                    setNnd({ ...nnd, baseUrl: e.target.value });
+                    setNndSaved('');
+                  }}
+                  placeholder="https://nnd.….workers.dev"
+                  inputMode="url"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                />
+              </label>
+              <label>
+                전용 토큰 (이 기기에만 저장돼요)
+                <input
+                  type="password"
+                  value={nnd.token}
+                  onChange={(e) => {
+                    setNnd({ ...nnd, token: e.target.value });
+                    setNndSaved('');
+                  }}
+                  placeholder="NND 전용 토큰"
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                />
+              </label>
+              <label>
+                기본 채널
+                <input
+                  value={nnd.defaultChannel}
+                  onChange={(e) => {
+                    setNnd({ ...nnd, defaultChannel: e.target.value });
+                    setNndSaved('');
+                  }}
+                  placeholder="예: 잔여세상"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                />
+              </label>
+              <button
+                className="jv-reset"
+                onClick={() => {
+                  const r = saveNndConfig(nnd);
+                  if (r.ok) {
+                    setNnd(r.config);
+                    setNndSaved('NND 설정을 저장했어요.');
+                  } else setNndSaved(r.message);
+                }}
+              >
+                NND 설정 저장
+              </button>
+              {nndSaved && <p className="jv-hint" role="status">{nndSaved}</p>}
+              <p className="jv-hint">
+                “NND에 ○○ 올려 줘”, “잔여세상 채널에 ○○ 보고해”, “방금 댓글 달아 줘”라고 하면 “이렇게 올릴까요?” 확인을 받은 뒤에만 올려요. 토큰은 이 기기에만 저장되고 화면·로그·오류 문구에 쓰지 않아요.
+              </p>
+            </fieldset>
 
             {onPhone() && (
               <fieldset>

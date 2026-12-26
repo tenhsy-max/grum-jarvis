@@ -228,4 +228,24 @@ class DiveRulesTest {
         assertFalse(DiveSafety.maskLog("비밀번호: 123456").contains("123456"))
         assertNotNull(DiveSafety.logLine(0L, 2, "click_node \"검색\"", null))
     }
+
+    @Test fun visionDiveKeepsEverySafetyBlockInPlace() {
+        // 화면 그림을 곁들여도 결제·비밀번호·인증·설치 화면은 그대로 막아요 (PR #490 보존).
+        assertNotNull(DiveSafety.blockedWord("간편결제"))
+        assertNotNull(DiveSafety.blockedWord("송금"))
+        assertNotNull(DiveSafety.blockedWord("계좌번호"))
+        assertTrue(DiveSafety.isSensitive("인증번호 입력"))
+        assertTrue(DiveSafety.isSensitive("비밀번호"))
+        assertTrue(DiveSafety.isSensitive("cvc"))
+        assertTrue(DiveSafety.needsConfirm("업로드"))
+        assertTrue(DiveSafety.needsConfirm("삭제"))
+        assertTrue(DiveSafety.isBlockedPackage("com.android.permissioncontroller"))
+        // 스크린샷 상한·모양은 DiveVision 이 지켜요
+        assertEquals(900_000, DiveVision.MAX_IMAGE_CHARS)
+        assertEquals(480, DiveVision.SHOT_MAX_PX)
+        assertFalse(DiveVision.supportsScreenshot(29))
+        assertEquals("", DiveVision.acceptedImage("data:image/jpeg;base64," + "A".repeat(900_001)))
+        assertEquals(DiveVision.LookAction.RECAPTURE, DiveVision.onLook(1, true))
+        assertEquals(DiveVision.LookAction.STOP, DiveVision.onLook(3, true))
+    }
 }

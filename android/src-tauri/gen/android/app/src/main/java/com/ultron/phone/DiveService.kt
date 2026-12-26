@@ -1,11 +1,14 @@
 package com.ultron.phone
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityService.ScreenshotResult
+import android.accessibilityservice.AccessibilityService.TakeScreenshotCallback
 import android.accessibilityservice.GestureDescription
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.media.AudioAttributes
@@ -19,7 +22,9 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Base64
 import android.util.DisplayMetrics
+import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -587,6 +592,8 @@ class DiveService : AccessibilityService() {
         var clickTried = false
         var fastLaunchedPkg = ""
         var launchWaits = 0
+        var looks = 0 // 👁 서버가 look 을 돌려준 횟수(멈추지 않고 다시 찍어 계속 — DiveVision.onLook)
+        var autoScrolls = 0 // 목표가 안 보여 스스로 내려 본 횟수(DiveVision.shouldAutoScroll)
         while (active && g == gen.get()) {
             if (sessionExpired()) { stopNow("10분 세션이 끝나서 다이브를 멈췄어."); return }
             if (System.currentTimeMillis() - startedAt > DiveRules.MAX_GOAL_MS) { enterStandby("다이브 시간이 길어져서 여기서 멈췄어. 다음 뭐 할까요?"); return }
@@ -772,6 +779,11 @@ class DiveService : AccessibilityService() {
                 enterStandby("구름 열쇠가 없어서 스스로 판단은 못 해요. 앱 설정에서 구름 열쇠를 넣어 주면 더 많은 걸 할 수 있어. 앱 열기·뒤로·번호표·입력은 지금도 돼.")
                 return
             }
+            // 👁 Skydive급 비전: Android 11(API 30)+ 이면 화면을 480px JPEG 한 장 찍어 UI 트리와 함께 보내요.
+            //    아이콘·썸네일·그림만 있는 버튼도 AI 가 볼 수 있어요. 실패·시간 초과·구버전이면 그림 없이 트리만(절대 멈추지 않아요).
+            //    비밀번호 칸이 보이는 화면은 찍지 않아요(그림으로도 비밀번호가 나가지 않게).
+            val shot = if (ds.hasPassword) "" else captureShot(g)
+            if (!active || g != gen.get()) return
             val body = JSONObject().apply {
                 put("goal", goal)
                 put("app", ds.app)
@@ -781,6 +793,7 @@ class DiveService : AccessibilityService() {
                 put("step", step)
                 put("stuck", stuck)
                 put("session_ms", if (sessionAt > 0L) maxOf(0L, System.currentTimeMillis() - sessionAt) else 0L)
+                if (shot.isNotEmpty()) put("image", shot) // data:image/jpeg;base64,… (≤ 900,000자, DiveVision.acceptedImage)
                 val names = JSONArray()
                 for ((lab, _) in installedApps()) {
                     if (names.length() >= 60) break
@@ -820,6 +833,24 @@ class DiveService : AccessibilityService() {
             when (kind) {
                 "ask" -> {
                     val q = act.optString("question", "").ifEmpty { say.ifEmpty { "어떻게 할까요?" } }
+                    // 목표가 화면 밖에 있어 못 찾았으면(no_node · "못 찾았어") 되묻기 전에 스스로 한 번 내려 봐요(횟수 제한).
+                    if (!ds.hasPassword && DiveVision.isTargetMissing(r.optString("error", ""), q) && DiveVision.shouldAutoScroll(autoScrolls)) {
+                        val since = SystemClock.uptimeMillis()
+                        if (swipe("up", ds)) {
+                            autoScrolls++
+                            step++
+                            waitChange(since, 360, g)
+                            if (!active || g != gen.get()) return
+                            try {
+                                history.put(JSONObject().put("a", "scroll:auto").put("ok", true).put("changed", lastEvent > since))
+                                trim(history)
+                            } catch (_: Throwable) { }
+                            lastText = "자동 스크롤 $autoScrolls"
+                            stuck = 0
+                            sleep(160)
+                            continue
+                        }
+                    }
                     askUser(q, history)
                     step++
                     continue
@@ -829,7 +860,26 @@ class DiveService : AccessibilityService() {
                     enterStandby(DiveRules.completeMessage(sum))
                     return
                 }
-                "look" -> { enterStandby("화면 글자가 잘 안 보여. 직접 화면을 열어 보고 다시 말해 줄래?"); return }
+                "look" -> {
+                    // 👁 예전에는 여기서 멈췄어요. 이제는 다시 찍어 계속해요(clover Dive: look → 이미지를 곁들여 다음 스텝).
+                    looks++
+                    when (DiveVision.onLook(looks, DiveVision.supportsScreenshot(Build.VERSION.SDK_INT))) {
+                        DiveVision.LookAction.RECAPTURE -> {
+                            step++
+                            sleep(140)
+                            continue
+                        }
+                        DiveVision.LookAction.CONTINUE_WAIT -> {
+                            step++
+                            sleep(320)
+                            continue
+                        }
+                        else -> {
+                            enterStandby("화면 글자가 잘 안 보여. 직접 화면을 열어 보고 다시 말해 줄래?")
+                            return
+                        }
+                    }
+                }
                 "wait" -> { sleep(act.optInt("ms", 400).coerceIn(100, 1500).toLong()); continue }
             }
             // 되돌리기 어려운 동작은 주인 확인("네") 뒤에만
@@ -877,6 +927,58 @@ class DiveService : AccessibilityService() {
                 askUser("화면에서 하려는 동작이 안 돼. 어떻게 할까요?", history)
                 stuck = 0
             }
+        }
+    }
+
+    // ────────────────────────────── 👁 화면 캡처 (Skydive 비전) ──────────────────────────────
+
+    /**
+     * 지금 화면을 한 장 찍어 긴 변 480px JPEG(data URL)로 돌려줘요.
+     * Android 11(API 30) 미만 · 접근성 캡처 권한 없음 · 실패 · 시간 초과 · 취소(세대 변경)면 "" — 절대 던지지 않아요.
+     * 워커 스레드에서만 불러요(메인 스레드에서 부르면 콜백이 같은 스레드로 와서 기다리지 못해요).
+     */
+    private fun captureShot(g: Int): String {
+        if (!DiveVision.supportsScreenshot(Build.VERSION.SDK_INT)) return ""
+        if (!active || g != gen.get()) return ""
+        if (Looper.myLooper() == Looper.getMainLooper()) return ""
+        return try {
+            val box = arrayOfNulls<String>(1)
+            val latch = CountDownLatch(1)
+            takeScreenshot(Display.DEFAULT_DISPLAY, { r -> Thread(r, "grum-dive-shot").start() }, object : TakeScreenshotCallback {
+                override fun onSuccess(result: ScreenshotResult) {
+                    var bmp: Bitmap? = null
+                    var scaled: Bitmap? = null
+                    try {
+                        val hb = result.hardwareBuffer
+                        val cs = result.colorSpace
+                        bmp = runCatching { Bitmap.wrapHardwareBuffer(hb, cs)?.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+                        runCatching { hb.close() }
+                        if (bmp != null) {
+                            val (tw, th) = DiveVision.fitSize(bmp.width, bmp.height, DiveVision.SHOT_MAX_PX)
+                            scaled = if (tw != bmp.width || th != bmp.height) Bitmap.createScaledBitmap(bmp, tw, th, true) else bmp
+                            val bo = ByteArrayOutputStream()
+                            if (scaled.compress(Bitmap.CompressFormat.JPEG, DiveVision.JPEG_QUALITY, bo)) {
+                                val dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(bo.toByteArray(), Base64.NO_WRAP)
+                                box[0] = DiveVision.acceptedImage(dataUrl)
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        // 캡처 실패는 조용히 그림 없이(UI 트리만) — 다이브는 계속돼요.
+                    } finally {
+                        runCatching { if (scaled != null && scaled !== bmp) scaled.recycle() }
+                        runCatching { bmp?.recycle() }
+                        latch.countDown()
+                    }
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    latch.countDown()
+                }
+            })
+            latch.await(DiveVision.SCREENSHOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            if (!active || g != gen.get()) "" else box[0].orEmpty()
+        } catch (_: Throwable) {
+            ""
         }
     }
 

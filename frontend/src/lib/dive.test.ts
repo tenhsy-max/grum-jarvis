@@ -4,8 +4,10 @@ import autoScanSource from './autoScan.ts?raw';
 import nndSource from './nndBridge.ts?raw';
 import houseSource from './houseDownload.ts?raw';
 import diveServiceKt from '../../../android/src-tauri/gen/android/app/src/main/java/com/ultron/phone/DiveService.kt?raw';
+import diveRulesKt from '../../../android/src-tauri/gen/android/app/src/main/java/com/ultron/phone/DiveRules.kt?raw';
 import diveVisionKt from '../../../android/src-tauri/gen/android/app/src/main/java/com/ultron/phone/DiveVision.kt?raw';
 import diveXml from '../../../android/src-tauri/gen/android/app/src/main/res/xml/dive.xml?raw';
+import manifestXml from '../../../android/src-tauri/gen/android/app/src/main/AndroidManifest.xml?raw';
 import stringsXml from '../../../android/src-tauri/gen/android/app/src/main/res/values/strings.xml?raw';
 import { allowDive, DIVE_OFF, diveState, diveStatusLine, diveTrigger, startDive, stopDive, toDiveState } from './dive';
 
@@ -170,6 +172,102 @@ describe('👁 Skydive급 비전 다이브 (DiveService.kt · DiveVision.kt)', (
     expect(diveServiceKt).toContain('if (g != gen.get()) return');
     // the HUD stop badge stays reachable (numbers are placed with badgeSpots, avoiding the HUD)
     expect(diveServiceKt).toContain('DiveRules.badgeSpots(');
+  });
+});
+
+describe('🔇 다이브 삑 소리 끄기 · 계속 음성 듣기 (DiveService.kt · DiveRules.kt)', () => {
+  it('mutes only the chime streams (SYSTEM · NOTIFICATION · quiet MUSIC) around listen start/stop', () => {
+    expect(diveServiceKt).toContain('DiveRules.ChimeGuard(listOf(AudioManager.STREAM_SYSTEM, AudioManager.STREAM_NOTIFICATION, AudioManager.STREAM_MUSIC))');
+    for (const forbidden of ['AudioManager.STREAM_ALARM', 'AudioManager.STREAM_RING', 'AudioManager.STREAM_VOICE_CALL']) {
+      expect(diveServiceKt, forbidden).not.toContain(forbidden);
+    }
+    expect(diveServiceKt).toContain('am.adjustStreamVolume(s, AudioManager.ADJUST_MUTE, 0)');
+    expect(diveServiceKt).toContain('am.adjustStreamVolume(s, AudioManager.ADJUST_UNMUTE, 0)');
+    // 이미 주인이 꺼 둔 스트림은 건드리지 않아요 (isStreamMute), 음악이 나고 있으면 미디어 스트림도 건드리지 않아요(isMusicActive)
+    expect(diveServiceKt).toContain('am.isStreamMute(s)');
+    expect(diveServiceKt).toContain('s == AudioManager.STREAM_MUSIC && runCatching { am.isMusicActive }.getOrDefault(false)');
+    expect(diveServiceKt).toContain('if (!chime.shouldMute(s, userMuted || musicBusy)) continue');
+    expect(diveServiceKt).toContain('if (!ok) chime.muteFailed(s)');
+  });
+
+  it('holds the chime only at the listen start/stop moments and always restores it', () => {
+    const startListen = diveServiceKt.slice(diveServiceKt.indexOf('private fun startListen()'), diveServiceKt.indexOf('private fun listenerFor('));
+    expect(startListen).toContain('holdChime(DiveRules.CHIME_START_HOLD_MS)');
+    expect(startListen.indexOf('holdChime(DiveRules.CHIME_START_HOLD_MS)')).toBeLessThan(startListen.indexOf('r.startListening('));
+    expect(startListen).toContain('restoreChimeNow()'); // startListening 이 던지면 바로 되돌려요
+    const onReady = diveServiceKt.slice(diveServiceKt.indexOf('override fun onReadyForSpeech'), diveServiceKt.indexOf('override fun onBeginningOfSpeech'));
+    expect(onReady).toContain('errRetry = 0');
+    expect(onReady).toContain('holdChime(DiveRules.CHIME_READY_HOLD_MS)');
+    const onEnd = diveServiceKt.slice(diveServiceKt.indexOf('override fun onEndOfSpeech'), diveServiceKt.indexOf('override fun onEvent'));
+    expect(onEnd).toContain('holdChime(DiveRules.CHIME_STOP_HOLD_MS)');
+    const onResults = diveServiceKt.slice(diveServiceKt.indexOf('override fun onResults'), diveServiceKt.indexOf('override fun onError'));
+    expect(onResults).toContain('holdChime(DiveRules.CHIME_RESULT_HOLD_MS)');
+    const onError = diveServiceKt.slice(diveServiceKt.indexOf('override fun onError'), diveServiceKt.indexOf('private fun heardSpeech()'));
+    expect(onError).toContain('holdChime(DiveRules.CHIME_RESULT_HOLD_MS)');
+    // TTS 전(speak) · 멈춤(end) · 서비스 종료(onDestroy) 때 반드시 되돌려요
+    const speak = diveServiceKt.slice(diveServiceKt.indexOf('private fun speak('), diveServiceKt.indexOf('private fun stopSpeaking()'));
+    expect(speak).toContain('restoreChime()');
+    const end = diveServiceKt.slice(diveServiceKt.indexOf('private fun end('), diveServiceKt.indexOf('private fun stopNow('));
+    expect(end).toContain('if (chime.isHolding()) releaseChimeSoon()');
+    const onDestroy = diveServiceKt.slice(diveServiceKt.indexOf('override fun onDestroy()'), diveServiceKt.indexOf('override fun onInterrupt()'));
+    expect(onDestroy).toContain('restoreChimeNow()');
+    // TTS 로 말하는 중에는 절대 잠그지 않아요
+    const holdChime = diveServiceKt.slice(diveServiceKt.indexOf('private fun holdChime('), diveServiceKt.indexOf('private fun restoreChime()'));
+    expect(holdChime).toContain('if (!active || isSpeaking()) return');
+    expect(holdChime).toContain('main.postDelayed(chimeRestore, maxOf(1L, ms))');
+    expect(diveServiceKt).toContain('private val chimeRestore = Runnable { restoreChime() }');
+  });
+
+  it('gives the recognizer silence-length hints so a quiet room does not restart it every second', () => {
+    expect(diveServiceKt).toContain('putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, DiveRules.LISTEN_MIN_LENGTH_MS)');
+    expect(diveServiceKt).toContain('putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, DiveRules.LISTEN_COMPLETE_SILENCE_MS)');
+    expect(diveServiceKt).toContain('putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, DiveRules.LISTEN_POSSIBLY_COMPLETE_SILENCE_MS)');
+    expect(diveRulesKt).toContain('const val LISTEN_MIN_LENGTH_MS = 800');
+    expect(diveRulesKt).toContain('const val LISTEN_COMPLETE_SILENCE_MS = 1200');
+    expect(diveRulesKt).toContain('const val LISTEN_POSSIBLY_COMPLETE_SILENCE_MS = 600');
+  });
+
+  it('keeps listening continuously — silence never stops Dive, only backs off gently', () => {
+    const onSilence = diveServiceKt.slice(diveServiceKt.indexOf('private fun onSilence()'), diveServiceKt.indexOf('private fun handleListenError('));
+    expect(onSilence).not.toContain('stopNow');
+    expect(onSilence).not.toContain('endsAfterSilence');
+    expect(onSilence).toContain('silent = DiveRules.silenceCount(silent)');
+    expect(onSilence).toContain('scheduleListen(DiveRules.silenceBackoffMs(silent))');
+    expect(diveServiceKt).not.toContain('endsAfterSilence');
+    expect(diveRulesKt).toContain('fun endsAfterSilence(consecutive: Int, awaitingUser: Boolean): Boolean = false');
+    // 말소리를 들으면(발화 시작·부분 결과·알아들은 발화) 침묵·재시도 횟수를 되돌려요
+    expect(diveServiceKt).toContain('override fun onBeginningOfSpeech() { heardSpeech() }');
+    expect(diveServiceKt.slice(diveServiceKt.indexOf('private fun onPartial('), diveServiceKt.indexOf('private fun onSilence('))).toContain('heardSpeech()');
+    expect(diveServiceKt).toContain('scheduleListen(DiveRules.LISTEN_AFTER_SPEECH_MS)');
+  });
+
+  it('never gives up after 4 misses — transient listen errors retry with capped exponential backoff', () => {
+    const handler = diveServiceKt.slice(diveServiceKt.indexOf('private fun handleListenError('), diveServiceKt.indexOf('private fun handleUtterance('));
+    expect(handler).not.toContain('errRetry > 4');
+    expect(handler).not.toContain('음성 인식이 계속 안 돼서');
+    expect(handler).not.toContain('잠시 말씀이 없어서');
+    expect(handler).toContain('if (DiveRules.isSilenceError(error)) { onSilence(); return }');
+    expect(handler).toContain('if (DiveRules.isFatalListenError(error))');
+    expect(handler).toContain('errRetry = minOf(errRetry + 1, 99)');
+    expect(handler).toContain('scheduleListen(DiveRules.retryBackoffMs(errRetry))');
+    // hard errors only: permission · language missing
+    expect(handler).toContain('DiveRules.ERR_INSUFFICIENT_PERMISSIONS');
+    expect(handler).toContain('stopNow("마이크 권한이 없어서 다이브를 멈췄어.")');
+    expect(handler).toContain('stopNow("이 폰에 한국어 음성 인식이 없어서 다이브 듣기를 멈췄어.")');
+    // pure rules
+    expect(diveRulesKt).toContain('fun retryBackoffMs(retry: Int): Long');
+    expect(diveRulesKt).toContain('fun silenceBackoffMs(consecutive: Int): Long');
+    expect(diveRulesKt).toContain('fun isSilenceError(error: Int): Boolean = error == ERR_NO_MATCH || error == ERR_SPEECH_TIMEOUT');
+    expect(diveRulesKt).toContain('fun isFatalListenError(error: Int): Boolean');
+  });
+
+  it('keeps the chime guard pure and paired (only what it muted is restored once)', () => {
+    expect(diveRulesKt).toContain('class ChimeGuard(val streams: List<Int>)');
+    expect(diveRulesKt).toContain('fun shouldMute(stream: Int, blocked: Boolean): Boolean');
+    expect(diveRulesKt).toContain('fun drainUnmute(): List<Int>');
+    expect(diveRulesKt).toContain('fun muteFailed(stream: Int)');
+    // the manifest asks for MODIFY_AUDIO_SETTINGS (install-time normal permission, no prompt)
+    expect(manifestXml).toContain('android.permission.MODIFY_AUDIO_SETTINGS');
   });
 });
 

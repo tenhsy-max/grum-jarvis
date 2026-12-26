@@ -317,3 +317,35 @@ Fork of `codeWithNitish01/OpenUltron` @ `ccca2bf` (Apache-2.0), modified 2026-12
 ## Verification
 - `npx tsc -b` 통과 · `TZ=UTC npx vitest run` **54 files / 485 tests 통과**(기존 476 + dive 9) · `npm run build:tauri` 통과(번들 `AbortSignal.any` 0건)
 - Kotlin `kotlinc`(android-36 + Tauri 스텁) 23파일 0 errors · JUnit **54/54 통과**(기존 37 + DiveRulesTest 17)
+
+---
+
+# CHANGES — 🔇 다이브 삑 소리 끄기 · 🎙️ 계속 음성 듣기 (2026-12-26)
+
+실기기 제보(A42): *"다이브모드에서 켰다가 꺼질 때마다 소리가 나는거 없애고, 계속 음성모드 켜지게 — 4번 정도 일하고 못 알아들으면 자동으로 꺼져"*.
+
+## Fixed (Android Kotlin)
+- **삑 소리 끄기** (`DiveService.kt` · `DiveRules.ChimeGuard`): SpeechRecognizer 가 듣기를 시작·종료할 때마다 내는 시스템 삑 소리를
+  듣기 시작(`startListening` → `onReadyForSpeech`)과 끝(`onEndOfSpeech` · `onResults` · `onError`) 바로 그 순간에만
+  `STREAM_SYSTEM` · `STREAM_NOTIFICATION` · `STREAM_MUSIC` 을 `ADJUST_MUTE` → `ADJUST_UNMUTE` 로 잠시 잠가요.
+  - `STREAM_MUSIC` 은 삑 소리가 미디어 스트림으로 나는 기기(구글 음성 서비스가 많은 기기)도 덮으려고 넣었고,
+    **지금 음악·영상이 나고 있으면(`isMusicActive`) 건드리지 않고, TTS 로 말하는 중(`isSpeaking`)에는 절대 잠그지 않아요** — TTS 목소리·음악이 끊기면 안 돼요.
+  - `STREAM_ALARM` · `STREAM_RING` · `STREAM_VOICE_CALL` 은 건드리지 않아요.
+  - 이미 주인이 꺼 둔 스트림(`isStreamMute`)은 건드리지 않고, 내가 끈 것만 한 번만 되돌려요(`ChimeGuard.drainUnmute`).
+  - 방해 금지(DND)에서 `adjustStreamVolume` 이 던지는 `SecurityException` 은 `runCatching` 으로 삼키고 실패한 스트림은 `muteFailed` 로 기억에서 빼요.
+  - TTS 전(`speak`) · 멈춤(`end` → 300ms 뒤 복구) · 시작 실패 · 서비스 종료(`onDestroy`) 에 반드시 되돌려요.
+  - `AndroidManifest.xml` 에 `MODIFY_AUDIO_SETTINGS`(설치 때 자동 허용, 창 없음) 추가.
+  - 듣기 인텐트에 `EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS`(800) · `EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS`(1200) ·
+    `EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS`(600) 힌트를 넣어 조용한 방에서 1초마다 껐다 켜지 않게 했어요.
+- **계속 음성 듣기** (`DiveService.kt` · `DiveRules.kt`):
+  - 말없음(`ERROR_NO_MATCH` · `ERROR_SPEECH_TIMEOUT`) → 절대 `stopNow()` 하지 않아요. `silenceBackoffMs`: 350 → 600 → 1000ms(상한).
+    말소리(발화 시작·부분 결과·알아들은 발화)를 들으면 `heardSpeech()` 가 0으로 되돌리고, 다시 듣기는 250ms(`LISTEN_AFTER_SPEECH_MS`).
+  - 일시 오류(네트워크·오디오·서버·클라이언트·바쁨·요청 과다·서버 끊김) → `errRetry > 4` 로 끄던 것을 없앴어요.
+    `retryBackoffMs`: 500 → 1s → 2s → 4s → 5s(상한), `onReadyForSpeech`·발화 성공 때 `errRetry = 0`.
+  - `stopNow()` 는 다시 들어도 소용없는 오류(`ERROR_INSUFFICIENT_PERMISSIONS` · `ERROR_LANGUAGE_NOT_SUPPORTED` · `ERROR_LANGUAGE_UNAVAILABLE`)와
+    주인 멈춤("멈춰"/"다이브 그만" · '탭 멈춤' 배지 · 타일)에만 남겼어요.
+  - `endsAfterSilence()` 는 항상 `false`(연속 음성 모드). `MAX_STEPS` · `MAX_GOAL_MS` 는 그대로 `enterStandby()` → 다음 말을 계속 들어요.
+
+## Verification
+- Kotlin `kotlinc` 24파일 0 errors · JUnit **66/66 통과**(기존 61 + 신규 5: silence backoff · retry backoff · 오류 분류 · ChimeGuard 2건)
+- `npx tsc -b` 통과 · `TZ=UTC npx vitest run` **57 files / 549 tests 통과**(dive.test.ts 15 → 21)

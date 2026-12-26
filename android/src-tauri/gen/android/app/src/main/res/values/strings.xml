@@ -3,5 +3,7 @@
     <string name="main_activity_title">"구름 자비스"</string>
     <string name="pilot_name">구름 자비스 파일럿</string>
     <string name="tile_name">구름 자비스</string>
+    <string name="dive_name">구름 자비스 다이브</string>
+    <string name="dive_about">말로 시킨 대로 화면을 읽고 번호표를 띄워 대신 누릅니다. 누르기·스크롤·뒤로·홈·입력·앱 열기를 하고, 결제·비밀번호 화면은 건드리지 않습니다. '탭 멈춤' 배지나 알림 타일로 언제든 멈춥니다.</string>
     <string name="pilot_about">구름 자비스가 요청한 일을 할 때만 화면의 글자를 읽고 대신 탭하고 입력합니다. 화면의 글자는 선택한 AI로 보내집니다. 보내기·결제·삭제 전에 먼저 물어보고, 비밀번호는 입력하지 않으며, 은행 앱은 건드리지 않습니다. STOP 버튼으로 멈춥니다.</string>
 </resources>

@@ -26,6 +26,7 @@ import { answer, cloudNames, forgetPcKeys, gemmaState, pcKeys, routes as phoneRo
 import { hydrateVault } from '../lib/vault';
 import { parseCommand, runCommand } from '../lib/commands';
 import { fly, pilotReady, pilotState } from '../lib/pilot';
+import { allowDive, DIVE_ABOUT, DIVE_NEED_ACCESSIBILITY, DIVE_OFF, DIVE_RUNNING_HINT, diveState, diveStatusLine, diveTrigger, startDive, stopDive, type DiveState } from '../lib/dive';
 import { facts, memoryCommand, memoryNote } from '../lib/skills';
 import { PhoneVision } from '../components/PhoneVision';
 import { IN_APP, VisionMode, visionFrame } from '../components/VisionMode';
@@ -293,6 +294,11 @@ export function UltronPage() {
   flyingRef.current = flying;
   const [pilotCard, setPilotCard] = useState<'old' | 'off' | 'ready' | null>(null);
   const tapPilot = () => (flyingRef.current ? setFlying(false) : void pilotState().then(setPilotCard));
+  // 🪂 구름 다이브: 말로 다른 앱을 조종한다 (Kotlin DiveService.kt). HUD 버튼·음성으로 켜고 끈다.
+  const [dive, setDive] = useState<DiveState>(DIVE_OFF);
+  const diveRef = useRef(dive);
+  diveRef.current = dive;
+  const [diveCard, setDiveCard] = useState<'off' | 'ready' | null>(null);
   const togglePilot = () =>
     fetch(`${hub()}/v1/ultron/pilot?on=${!pilot}`, { method: 'POST', headers: authHeaders() })
       .then((r) => (r.ok ? r.json() : null))
@@ -708,6 +714,50 @@ export function UltronPage() {
   }, []);
 
   const say = useCallback((line: Line) => setLog((l) => [...l.slice(-60), line]), []);
+
+  // 🪂 구름 다이브: HUD·음성에서 켜고 끄는 다리 (DivePlugin → DiveService)
+  const refreshDive = useCallback(async () => {
+    if (!onPhone()) return;
+    setDive(await diveState());
+  }, []);
+  /** 다이브를 켠다: 자비스 앱의 마이크 루프를 먼저 멈춰요(인식기 두 개가 부딪하지 않게) — 다이브가 직접 귀를 열어요. */
+  const beginDive = useCallback(
+    async (goal = '') => {
+      if (!onPhone()) return;
+      phoneEarsRef.current = false;
+      stopNative();
+      if (phaseRef.current === 'listening') go('idle');
+      const next = await startDive(goal);
+      setDive(next);
+      if (next.active) say({ role: 'system', text: DIVE_RUNNING_HINT });
+      else setDiveCard('off'); // 접근성 서비스 '구름 자비스 다이브'가 꺼져 있어요
+    },
+    [go, say],
+  );
+  const endDive = useCallback(async () => {
+    setDive(await stopDive());
+  }, []);
+  /** HUD 의 다이브 단추: 켜져 있으면 멈추고, 아니면 접근성 상태를 보고 카드(안내/시작)를 띄워요. */
+  const tapDive = useCallback(() => {
+    if (diveRef.current.active) {
+      void endDive();
+      return;
+    }
+    void diveState().then((s) => {
+      setDive(s);
+      setDiveCard(s.ready ? 'ready' : 'off');
+    });
+  }, [endDive]);
+  // 앱으로 돌아오거나 설정을 열 때 다시 읽어요 (배지·음성으로 멈췄을 때도 화면이 맞게).
+  useEffect(() => {
+    if (!onPhone()) return;
+    void refreshDive();
+    const onVis = () => {
+      if (!document.hidden) void refreshDive();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [refreshDive, showSettings]);
 
   // ---------------------------------------------------------------- recording
   const startRecorder = useCallback(() => {
@@ -1133,6 +1183,26 @@ export function UltronPage() {
         abortRef.current = null;
         return go('idle');
       }
+      // 🪂 다이브 말 명령: "다이브" · "다이브: ○○" · "다이브 그만" (DiveRules 와 같은 규칙)
+      const diveHit = onPhone() ? diveTrigger(text) : null;
+      if (diveHit) {
+        abortRef.current = null;
+        if (diveHit.kind === 'stop') {
+          if (diveRef.current.active) {
+            await endDive();
+            say({ role: 'ultron', text: '🪂 다이브를 멈췄어요.' });
+          }
+          return go('idle');
+        }
+        const cur = await diveState();
+        setDive(cur);
+        if (!cur.ready) {
+          setDiveCard('off');
+          return go('idle');
+        }
+        await beginDive(diveHit.goal);
+        return go('idle');
+      }
       // 한국어 단축 명령: 서버 0회·무료·즉시 답 (시각·날짜·앱 열기·알람·타이머…).
       const quick = onPhone() && !flyingRef.current ? quickCommand(text) : null;
       if (quick?.kind === 'answer') {
@@ -1411,7 +1481,7 @@ export function UltronPage() {
       abortRef.current = null;
       resume();
     },
-    [go, orbBeat, playBrowser, playKokoro, resume, say],
+    [beginDive, endDive, go, orbBeat, playBrowser, playKokoro, resume, say],
   );
 
   // 화면 분석: 오브 메뉴의 '화면 설명'·'문제 풀이'나 앱 안 '새 화면 찍기'로 돌아오면
@@ -1673,6 +1743,11 @@ export function UltronPage() {
   /** Core / Space: start listening, stop listening, or interrupt a reply. */
   const onCore = useCallback(() => {
     const p = phaseRef.current;
+    // 다이브가 귀를 열고 있을 때는 앱 마이크를 같이 열지 않아요(말이 두 곳으로 갈리지 않게)
+    if (onPhone() && diveRef.current.active && p === 'idle') {
+      say({ role: 'system', text: "🪂 다이브가 켜져 있어요. 위쪽 '탭 멈춤' 배지를 누르거나 \"멈춰\"라고 말하면 멈춰요." });
+      return;
+    }
     if (p === 'thinking' || p === 'speaking') {
       interrupt();
       resume();
@@ -1731,8 +1806,8 @@ export function UltronPage() {
     window.addEventListener('offline', warm);
     return () => window.removeEventListener('offline', warm);
   }, [link, setup]);
-  useBack(onPhone() && (!!pilotCard || vision || !!sheet || showSettings || scan || !!setup), () =>
-    pilotCard ? setPilotCard(null) : scan ? setScan(false) : setup === 'start' ? closeSetup() : setup ? setSetup('start') : showSettings ? setShowSettings(false) : sheet ? setSheet(null) : setVision(false),
+  useBack(onPhone() && (!!pilotCard || !!diveCard || vision || !!sheet || showSettings || scan || !!setup), () =>
+    pilotCard ? setPilotCard(null) : diveCard ? setDiveCard(null) : scan ? setScan(false) : setup === 'start' ? closeSetup() : setup ? setSetup('start') : showSettings ? setShowSettings(false) : sheet ? setSheet(null) : setVision(false),
   );
 
   useEffect(() => {
@@ -2023,6 +2098,14 @@ export function UltronPage() {
           onPilotCard={(next) => {
             setPilotCard(null);
             if (next === 'start') setFlying(true);
+          }}
+          dive={dive.active}
+          diveCard={diveCard}
+          diveWhy={diveCard === 'ready' ? diveStatusLine(dive) : ''}
+          onDive={tapDive}
+          onDiveCard={(next) => {
+            setDiveCard(null);
+            if (next === 'start') void beginDive();
           }}
           draft={draft}
           sheet={sheet}
@@ -2463,6 +2546,29 @@ export function UltronPage() {
                     화면 지우기
                   </button>
                 )}
+              </fieldset>
+            )}
+
+            {onPhone() && (
+              <fieldset>
+                <legend>🪂 구름 다이브 (음성으로 앱 조종)</legend>
+                <p className="jv-hint">{DIVE_ABOUT}</p>
+                {dive.active ? (
+                  <>
+                    <p className="jv-hint" role="status">{diveStatusLine(dive)}</p>
+                    <button className="jv-reset" onClick={() => void endDive()}>다이브 멈춤</button>
+                  </>
+                ) : dive.ready ? (
+                  <button className="jv-reset" onClick={() => void beginDive()}>다이브 시작</button>
+                ) : (
+                  <>
+                    <p className="jv-hint" role="status">{DIVE_NEED_ACCESSIBILITY}</p>
+                    <button className="jv-reset" onClick={() => void allowDive()}>Android 접근성 설정 열기</button>
+                  </>
+                )}
+                <p className="jv-hint">
+                  바탕화면 오브 메뉴 “🪂 다이브”나 상단 빠른 설정 타일로도 켜고 끌 수 있어요. 다이브가 켜져 있을 때 타일을 누르면 곧바로 멈춰요.
+                </p>
               </fieldset>
             )}
 

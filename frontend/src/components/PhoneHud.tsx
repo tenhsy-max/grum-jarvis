@@ -1,8 +1,9 @@
 import { onBackButtonPress } from '@tauri-apps/api/app';
 import '@fontsource-variable/geist';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowUp, BookOpen, Camera, Crosshair, MessageSquareText, Mic, Orbit, PersonStanding, ScanText, Settings2, Square, X } from 'lucide-react';
+import { ArrowUp, BookOpen, Camera, Crosshair, MessageSquareText, Mic, MousePointerClick, Orbit, PersonStanding, ScanText, Settings2, Square, X } from 'lucide-react';
 import { allowPilot } from '../lib/pilot';
+import { allowDive } from '../lib/dive';
 
 /**
  * The phone's face: one living core, one line of large text, one glass dock in thumb
@@ -47,6 +48,11 @@ export function PhoneHud(p: {
   pilotWhy?: string; // why Pilot can't drive right now (e.g. only 구름(clover) is connected)
   onPilot: () => void;
   onPilotCard: (next: 'close' | 'start') => void;
+  dive: boolean; // 🪂 구름 다이브가 켜져 있어요 (Kotlin DiveService 가 말을 듣고 다른 앱을 조종)
+  diveCard: 'off' | 'ready' | null; // 접근성 설정 안내 / 다이브 시작 확인
+  diveWhy?: string;
+  onDive: () => void;
+  onDiveCard: (next: 'close' | 'start') => void;
   draft: string;
   orb: ReactNode;
   activity: ReactNode;
@@ -84,7 +90,7 @@ export function PhoneHud(p: {
   const head = p.heard || (waiting ? asked : talked && reply ? reply : p.vision ? '' : greeting(p.callMe));
   const rich = head === reply && !!lastReply?.rich; // 문제 풀이: 줄바꿈을 살려 읽기 좋게
   const size = head.length < 70 ? 'l' : head.length < 190 ? 'm' : 's';
-  const state = { idle: '핵심을 눌러 말하세요', listening: '듣는 중', thinking: p.local ? '이 휴대폰에서 생각 중이에요. 첫 답이 가장 오래 걸려요.' : '생각 중', speaking: '말하는 중' }[phase];
+  const state = { idle: p.dive ? '🪂 다이브가 듣고 있어요 — 다른 앱에서 말해 보세요' : '핵심을 눌러 말하세요', listening: '듣는 중', thinking: p.local ? '이 휴대폰에서 생각 중이에요. 첫 답이 가장 오래 걸려요.' : '생각 중', speaking: '말하는 중' }[phase];
   const busy = phase === 'thinking' || phase === 'speaking';
   const typed = !!p.draft.trim();
   const note = last?.role === 'system' ? last.text : p.waking ? '휴머노이드를 불러오는 중이에요. 인터넷이 필요해요.' : '';
@@ -140,6 +146,7 @@ export function PhoneHud(p: {
           <button onClick={p.onScreen}><ScanText size={16} aria-hidden /> 화면 보고 설명</button>
           <button onClick={() => p.onSolve(!p.solve)} aria-pressed={p.solve}><BookOpen size={16} aria-hidden /> {p.solve ? '문제 풀이 켜짐' : '문제 풀이'}</button>
           <button onClick={p.onPilot}><Crosshair size={16} aria-hidden /> 파일럿: 휴대폰을 대신 조작</button>
+          <button onClick={p.onDive} aria-pressed={p.dive}><MousePointerClick size={16} aria-hidden /> {p.dive ? '다이브 끄기' : '다이브: 음성으로 앱 조종'}</button>
           {IDEAS.map((i) => <button key={i} onClick={() => p.onAsk(i)}>{i}</button>)}
         </div>
       )}
@@ -164,8 +171,11 @@ export function PhoneHud(p: {
         <button type="button" className={`ph-ico ${p.pilot ? 'on' : ''}`} onClick={p.onPilot} aria-pressed={p.pilot} aria-label={p.pilot ? '파일럿 끄기' : '파일럿 켜기'}>
           <Crosshair size={22} />
         </button>
+        <button type="button" className={`ph-ico ${p.dive ? 'on' : ''}`} onClick={p.onDive} aria-pressed={p.dive} aria-label={p.dive ? '다이브 끄기' : '다이브 켜기'}>
+          <MousePointerClick size={22} />
+        </button>
         <label className="sr-only" htmlFor="ph-input">구름 자비스에게 메시지</label>
-        <input id="ph-input" value={p.draft} onChange={(e) => p.onDraft(e.target.value)} placeholder={p.pilot ? '무엇을 해 드릴까요?' : p.solve ? '문제를 찍거나 붙여넣으세요' : p.vision ? '이걸 물어보세요' : '구름 자비스에게 물어보세요'} autoComplete="off" enterKeyHint="send" />
+        <input id="ph-input" value={p.draft} onChange={(e) => p.onDraft(e.target.value)} placeholder={p.dive ? '다이브가 듣고 있어요 — 다른 앱에서 말해 보세요' : p.pilot ? '무엇을 해 드릴까요?' : p.solve ? '문제를 찍거나 붙여넣으세요' : p.vision ? '이걸 물어보세요' : '구름 자비스에게 물어보세요'} autoComplete="off" enterKeyHint="send" />
         {typed ? (
           <button type="submit" className="ph-go" aria-label="보내기"><ArrowUp size={24} /></button>
         ) : (
@@ -198,6 +208,30 @@ export function PhoneHud(p: {
               {p.sheet === 'activity' && p.activity}
               {p.sheet === 'pc' && p.pc}
             </div>
+          </section>
+        </div>
+      )}
+
+      {p.diveCard && (
+        <div className="ph-scrim" onClick={() => p.onDiveCard('close')}>
+          <section className="ph-sheet ph-pilot" role="dialog" aria-label="구름 다이브" onClick={(e) => e.stopPropagation()}>
+            <header>
+              <h2>구름 다이브</h2>
+              <button className="ph-ico" onClick={() => p.onDiveCard('close')} aria-label="닫기"><X size={22} /></button>
+            </header>
+            {p.diveCard === 'off' ? (
+              <>
+                <p>먼저 한 번 허용하세요: Android의 접근성 설정에서 <b>구름 자비스 다이브</b>를 찾아 켠 다음, 여기서 다시 다이브를 누르세요.</p>
+                <p className="ph-fine">회색으로 막혀 있나요? Android 설정 → 구름 자비스 앱 정보 → 오른쪽 위 점 세 개 → “제한된 설정 허용”을 누르세요.</p>
+                <button className="ph-start" onClick={() => (p.onDiveCard('close'), void allowDive())}>Android 설정 열기</button>
+              </>
+            ) : (
+              <>
+                <p className="ph-fine">다이브는 말로 다른 앱을 조종해요. 화면의 누를 곳에 번호표를 띄우고, 누르기·스크롤·뒤로·홈·입력·앱 열기를 대신해요. 결제·비밀번호는 건드리지 않고, 되돌리기 어려운 버튼은 먼저 물어봐요. 배지 “탭 멈춤”이나 "멈춰"로 멈춰요.</p>
+                {p.diveWhy && <p className="ph-fine" role="status">{p.diveWhy}</p>}
+                <button className="ph-start" onClick={() => p.onDiveCard('start')}>다이브 시작</button>
+              </>
+            )}
           </section>
         </div>
       )}

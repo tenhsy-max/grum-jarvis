@@ -37,6 +37,17 @@ fn pilot<R: Runtime>() -> TauriPlugin<R> {
         .build()
 }
 
+/// 🪂 구름 다이브: 말로 다른 앱을 조종하는 접근성 서비스(DiveService.kt)를 HUD 에서 켜고 끈다.
+fn dive<R: Runtime>() -> TauriPlugin<R> {
+    Builder::new("ultrondive")
+        .setup(|_app, _api| {
+            #[cfg(target_os = "android")]
+            _api.register_android_plugin("com.ultron.phone", "DivePlugin")?;
+            Ok(())
+        })
+        .build()
+}
+
 /// Instant commands that need no AI: open an app, alarms, timers, music, volume, flashlight.
 fn command<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("ultroncommand")
@@ -76,6 +87,7 @@ pub fn run() {
         .plugin(voice())
         .plugin(brain())
         .plugin(pilot())
+        .plugin(dive())
         .plugin(command())
         .plugin(screen())
         .plugin(update())

@@ -271,3 +271,49 @@ Fork of `codeWithNitish01/OpenUltron` @ `ccca2bf` (Apache-2.0), modified 2026-12
 - `npx tsc -b --force` 통과 · `npx vitest run` 48 files / 393 tests 통과 · `npm run build:tauri` 통과
 - Kotlin: `kotlinc` 컴파일 체크(android-36/android.jar + Tauri/ZXing/androidx 스텁) 0 errors —
   MainActivity, QuickTileService, OrbOverlayService, VoicePlugin, CommandPlugin, PilotPlugin, PilotService, PilotRules
+
+---
+
+# CHANGES — 🪂 구름 다이브(음성으로 모든 앱 조종) 포팅 — clover PR #490 반영
+
+`aa7230-max/clover` PR #490(`d5abaa8`)의 최신 Dive를 `tenhsy-max/grum-jarvis` 안드로이드 레이어로 옮겼어요.
+목표: 자비스 뉴럴 오브 화면에서 말로 켜면(`다이브`), A42 공기계의 어떤 앱이든 말로 조종(번호표·누르기·스크롤·뒤로·홈·입력·앱 열기).
+기존 Pilot(PilotService/AI 명령)은 건드리지 않아 충돌이 없어요.
+
+## Added (Android Kotlin)
+- `android/.../java/com/ultron/phone/DiveRules.kt` — 순수 Kotlin 규칙(clover DiveParse·DiveVoice·DiveFastPath·DiveSkill 이식):
+  `triggerGoal`("다이브"·"다이브 모드"·"다이브: ○○"), `isStop`("다이브 그만"·"멈춰"), `route`(stop/answer/next/redirect/ignore),
+  `goalFrom`, `silenceCount`/`endsAfterSilence`, `phase`/`phaseLabel`/`partialLabel`/`completeMessage`, `isYes`,
+  `navKind`(뒤로·홈·스크롤), `appQuery`+`matchApp`(앱 별칭 36종), `typeCommand`("○○ 검색해"), `clickTarget`, `isCancel`,
+  `autoScroll`, `showNumbers`/`hideNumbers`/`numberPick`("3번 눌러"·"삼 번 클릭"), `badgeSpots`(번호표가 겹치지 않게 흩어 놓는 자리), `sortOrder`.
+- `android/.../DiveSafety.kt` — 순수 Kotlin 안전 장치(clover DiveSafety 이식): 설치·권한·비밀번호 패키지 차단,
+  민감 입력칸(비밀번호·OTP·카드번호) 차단, 결제·송금 낱말 `blockedWord`, 되돌리기 어려운 동작 `needsConfirm`, `dangerousText`,
+  로그 가림 `maskLog`/`logLine`.
+- `android/.../DiveOverlay.kt` — 다이브 화면 창(상태 배지 `🎙️ 듣는 중 / 🪂 실행 중 · 탭 멈춤`, 🔢 번호 단추, 번호표 1..N, 노란 고리, 말풍선).
+  **clover PR #490 교훈을 처음부터 반영**: 모든 창을 프로세스 전역 `object` 참조로만 관리(유령 배지 없음), `attach/detach`·`dismissAll`로
+  서비스 `onDestroy/onUnbind` 에서 남김없이 정리, 다이브가 꺼지면 늦은 배지·번호표·고리 요청 무시, 번호표가 배지·손 단추 사각형과
+  겹치면 그 번호는 건너뛰어 '탭 멈춤' 터치를 가로채지 않음, '탭 멈춤' 클릭 즉시 `DiveService.stopFromHud()` 로 그 자리에서 정리.
+  창 종류는 `TYPE_ACCESSIBILITY_OVERLAY` 라 '다른 앱 위에 표시' 권한이 따로 필요 없음.
+- `android/.../DiveService.kt` — `AccessibilityService`(라벨 "구름 자비스 다이브"): UI 트리 수집(창 여러 개, 45개 핵심 노드 JSON),
+  번호표 띄우기/누르기, `click_node`·`tap`·`scroll`·`type_text`·`back`·`home`·`open_app` 실행, 연속 음성(SpeechRecognizer ko-KR + 부분 결과),
+  TTS 질문, 구름(clover) 서버 `POST {base}/v1/dive/step` 스텝 루프(LiveCloverStore 의 구름 연결·열쇠 사용), 10분 세션 자동 종료,
+  세대(gen) 카운터로 새 말=즉시 방향 전환·멈춤(HTTP 연결 끊기), 되돌리기 어려운 버튼은 주인 확인("네") 뒤에만, 2회 연속 침묵 시 종료.
+- `android/.../DivePlugin.kt` — Tauri 플러그인 `plugin:ultrondive` (state·allow·start·stop): HUD 가 켜고 끄고 상태를 읽음(열쇠·화면 글자 반환 없음).
+- `android/.../res/xml/dive.xml` — 접근성 설정(창 읽기·제스처·윈도우 검색).
+- `android/.../src/test/java/com/ultron/phone/DiveRulesTest.kt` — JVM JUnit 17개(말 규칙·번호표 자리·안전 장치).
+- `frontend/src/lib/dive.ts` (+ `dive.test.ts`) — `diveState`/`allowDive`/`startDive`/`stopDive`, `diveTrigger`(앱 안 음성 명령),
+  `diveStatusLine`, 접근성 안내 문구. fetch·AbortSignal 없음(구형 WebView A42 안전 — PR #8 `anySignal` 원칙).
+
+## Modified
+- `AndroidManifest.xml` — `.DiveService` 등록(`BIND_ACCESSIBILITY_SERVICE`, `@xml/dive`).
+- `res/values/strings.xml` — `dive_name`("구름 자비스 다이브")·`dive_about`.
+- `QuickTileService.kt` — 다이브가 켜져 있으면 타일 탭 = 다이브 즉시 멈춤(PR #490 '타일 끄기'), 부제 "🪂 다이브 중 · 탭 멈춤".
+- `OrbOverlayService.kt` — 오브 메뉴에 "🪂 다이브 (음성으로 앱 조종)" 추가(켜기/끄기, 접근성 꺼짐이면 설정 안내).
+- `android/src-tauri/src/lib.rs`, `build.rs`, `capabilities/default.json` — `ultrondive` 플러그인 등록(state·allow·start·stop).
+- `frontend/src/components/PhoneHud.tsx` — 독·추천 칩의 다이브 단추, 다이브 카드(접근성 안내 → 설정 열기 / 다이브 시작), 상태 문구.
+- `frontend/src/pages/UltronPage.tsx` — 다이브 상태·`beginDive`/`endDive`/`tapDive`, `respond()` 에서 "다이브…" 말 명령 가로채기,
+  앱 복귀 시 상태 새로고침, 다이브 중 앱 마이크 중복 방지, 설정 드로어 "🪂 구름 다이브" 필드셋(시작/멈춤/접근성 설정 열기).
+
+## Verification
+- `npx tsc -b` 통과 · `TZ=UTC npx vitest run` **54 files / 485 tests 통과**(기존 476 + dive 9) · `npm run build:tauri` 통과(번들 `AbortSignal.any` 0건)
+- Kotlin `kotlinc`(android-36 + Tauri 스텁) 23파일 0 errors · JUnit **54/54 통과**(기존 37 + DiveRulesTest 17)
